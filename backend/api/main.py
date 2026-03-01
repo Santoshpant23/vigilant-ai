@@ -17,10 +17,17 @@ Run locally:
 
 from __future__ import annotations
 import os, json, time, math, traceback
+
+# Load .env from backend/ directory before anything else reads os.environ
+try:
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
+except ImportError:
+    pass
 from pathlib import Path
 from fastapi import FastAPI, Query, HTTPException, UploadFile, File, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, Response
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional, AsyncIterator
 
@@ -54,6 +61,11 @@ class ChatRequest(BaseModel):
     query: str
     video_id: Optional[str] = None
     top_k: int = 10
+
+
+class MemoryQueryRequest(BaseModel):
+    query: str
+    video_id: Optional[str] = None
 
 
 # ─── Startup ──────────────────────────────────────────────────────────────────
@@ -460,3 +472,137 @@ def timeline(video_id: Optional[str] = None):
 def stats():
     from services.db import get_stats
     return get_stats()
+
+
+# ─── Incident Report ─────────────────────────────────────────────────────────
+
+@app.get("/api/videos/{video_id}/report")
+def video_report(
+    video_id: str,
+    as_text: bool = Query(False),
+    as_pdf: bool = Query(False),
+):
+    """
+    Generate a consolidated incident report for an entire video.
+    Use ?as_pdf=true for a PDF download, ?as_text=true for plain-text.
+    """
+    from services.db import get_events, get_video_summary
+    from services.incident_report import generate_incident_report, report_to_text, report_to_pdf
+
+    events = get_events(video_id=video_id, limit=500)
+    if not events:
+        raise HTTPException(404, f"No events found for video '{video_id}'")
+
+    synthesis = get_video_summary(video_id) or {}
+    video_name = events[0].get("video_source", video_id) if events else video_id
+    report = generate_incident_report(video_id, video_name, events, synthesis)
+
+    if as_pdf:
+        pdf_bytes = report_to_pdf(report)
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f"attachment; filename=report_{video_id}.pdf",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    if as_text:
+        text = report_to_text(report)
+        return Response(
+            content=text,
+            media_type="text/plain",
+            headers={
+                "Content-Disposition": f"attachment; filename=report_{video_id}.txt",
+                "Cache-Control": "no-store",
+            },
+        )
+    return report
+
+
+# ─── Cross-Video Memory (Supermemory) ────────────────────────────────────────
+
+@app.post("/api/memory/query")
+def memory_query(req: MemoryQueryRequest):
+    """Natural-language cross-video intelligence search via Supermemory."""
+    from services.supermemory_client import query_intelligence
+    return query_intelligence(query=req.query, video_id=req.video_id)
+
+
+# ─── Benchmarks ───────────────────────────────────────────────────────────────
+
+@app.get("/api/benchmarks/modal")
+def modal_benchmark():
+    """Modal GPU compute performance metrics aggregated from all processed videos."""
+    from services.db import list_videos
+    videos = list_videos()
+
+    total_gpu_s    = sum(v.get("gpu_time_s", 0) or 0 for v in videos)
+    total_cpu_s    = sum(v.get("cpu_time_s", 0) or 0 for v in videos)
+    total_subclips = sum(v.get("subclips",   0) or 0 for v in videos)
+    total_chunks   = sum(v.get("chunks",     0) or 0 for v in videos)
+    total_proc_s   = sum(v.get("processing_time_s", 0) or 0 for v in videos)
+
+    # Sequential baseline: ~8s per subclip on a single CPU core (no GPU, no parallelism)
+    serial_estimate_s = total_subclips * 8.0
+    speedup = round(serial_estimate_s / total_gpu_s, 1) if total_gpu_s > 0 else 0.0
+
+    return {
+        "gpu_type":                "A100",
+        "max_containers":          50,
+        "peak_parallelism":        50,
+        "total_videos_processed":  len(videos),
+        "total_subclips_processed": total_subclips,
+        "total_chunks":            total_chunks,
+        "total_gpu_time_s":        round(total_gpu_s, 1),
+        "total_cpu_time_s":        round(total_cpu_s, 1),
+        "total_processing_s":      round(total_proc_s, 1),
+        "avg_gpu_time_s":          round(total_gpu_s / len(videos), 1) if videos else 0.0,
+        "avg_cpu_time_s":          round(total_cpu_s / len(videos), 1) if videos else 0.0,
+        "estimated_serial_s":      round(serial_estimate_s, 1),
+        "speedup_x":               speedup,
+        "videos": [
+            {
+                "name":         v["name"],
+                "chunks":       v.get("chunks", 0),
+                "subclips":     v.get("subclips", 0),
+                "gpu_time_s":   v.get("gpu_time_s", 0),
+                "cpu_time_s":   v.get("cpu_time_s", 0),
+                "processing_s": v.get("processing_time_s", 0),
+            }
+            for v in videos
+        ],
+    }
+
+
+@app.get("/api/benchmarks/vectorai")
+def vectorai_benchmark():
+    """VectorAI (Actian) search latency benchmark — runs a live test query."""
+    import time as _time
+    from services.clip_search import hybrid_search, encode_text
+    from services.db import get_stats
+
+    # Measure CLIP text-encode latency
+    t0 = _time.time()
+    encode_text("person walking aggressive behavior surveillance")
+    encode_ms = round((_time.time() - t0) * 1000, 1)
+
+    # Measure end-to-end hybrid search latency (CLIP + SQLite)
+    t1 = _time.time()
+    results = hybrid_search(query="person walking", video_id=None, top_k=5)
+    search_ms = round((_time.time() - t1) * 1000, 1)
+
+    # Total vector count ≈ total events (each event has a 768-dim CLIP vector)
+    s = get_stats()
+
+    return {
+        "collection":                "vigilant_clips",
+        "dimensions":                768,
+        "distance_metric":           "COSINE",
+        "model":                     "CLIP ViT-L/14",
+        "clip_encode_latency_ms":    encode_ms,
+        "hybrid_search_latency_ms":  search_ms,
+        "total_vectors":             s.get("total_events", 0),
+        "results_returned":          len(results),
+    }

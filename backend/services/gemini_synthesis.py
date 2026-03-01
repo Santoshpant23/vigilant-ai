@@ -14,33 +14,132 @@ from __future__ import annotations
 import os, json, asyncio, threading
 from typing import List, Dict, Any, Optional, AsyncIterator
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "AIzaSyABZMPfjVnsPu3aYpnuFqhORorteVao6wo")
+
+# ─── JSON Cleaner ─────────────────────────────────────────────────────────────
+
+def _clean_json_string(raw: str) -> str:
+    """
+    Walk JSON text char-by-char fixing two classes of Gemini output bugs:
+
+    1. Literal control characters (\\n, \\r, \\t) inside JSON string values.
+       e.g. Gemini writes a multi-line summary without escaping the newlines.
+
+    2. Unescaped double-quotes embedded inside JSON string values.
+       e.g. Gemini writes: "summary": "The video "galo.mp4" presents..."
+       The inner "galo.mp4" is not escaped and breaks json.loads().
+
+    Heuristic for (2): when inside a string and we see '"', look at the next
+    non-whitespace character. If it's a JSON structural delimiter (:, ,, }, ])
+    then it's the closing quote. Otherwise it's an embedded unescaped quote
+    that we convert to \\".
+    """
+    chars = list(raw)
+    n = len(chars)
+    result: list[str] = []
+    in_string = False
+    escape_next = False
+    i = 0
+
+    while i < n:
+        ch = chars[i]
+
+        if escape_next:
+            result.append(ch)
+            escape_next = False
+            i += 1
+            continue
+
+        if ch == '\\' and in_string:
+            result.append(ch)
+            escape_next = True
+            i += 1
+            continue
+
+        if ch == '"':
+            if not in_string:
+                in_string = True
+                result.append(ch)
+            else:
+                # Peek at the next non-whitespace character to decide
+                # whether this " closes the string or is embedded inside it.
+                j = i + 1
+                while j < n and chars[j] in ' \t\r\n':
+                    j += 1
+                next_nws = chars[j] if j < n else ''
+
+                if next_nws in (':', ',', '}', ']', ''):
+                    # Closing quote — end the string
+                    in_string = False
+                    result.append(ch)
+                else:
+                    # Embedded unescaped quote — escape it
+                    result.append('\\"')
+            i += 1
+            continue
+
+        if in_string:
+            if ch == '\n':
+                result.append('\\n')
+            elif ch == '\r':
+                result.append('\\r')
+            elif ch == '\t':
+                result.append('\\t')
+            elif ord(ch) < 0x20:
+                result.append(f'\\u{ord(ch):04x}')
+            else:
+                result.append(ch)
+        else:
+            result.append(ch)
+
+        i += 1
+
+    return ''.join(result)
+
+
+_API_ERROR_CAPTIONS = {"api error", "api error.", "[api error]", "api_error"}
+
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 MODEL_ID = "gemini-2.5-flash"
 
 # ─── Gemini Client ────────────────────────────────────────────────────────────
 
-_client = None
-
 def _get_client():
-    global _client
-    if _client is None:
-        from google import genai
-        _client = genai.Client(api_key=GEMINI_API_KEY)
-    return _client
+    """Always create a fresh client so key changes take effect without restart."""
+    from google import genai
+    return genai.Client(api_key=GEMINI_API_KEY)
 
 
 def _call_gemini(prompt: str, max_tokens: int = 2048) -> str:
-    """Call Gemini and return the text response."""
-    try:
-        client = _get_client()
-        response = client.models.generate_content(
-            model=MODEL_ID,
-            contents=prompt,
-        )
-        return response.text or ""
-    except Exception as e:
-        print(f"Gemini API error: {e}")
-        return ""
+    """Call Gemini with exponential backoff retry on rate limits and transient errors."""
+    import time, random
+    MAX_RETRIES = 3
+    last_exc = None
+
+    for attempt in range(MAX_RETRIES):
+        try:
+            client = _get_client()
+            response = client.models.generate_content(
+                model=MODEL_ID,
+                contents=prompt,
+            )
+            return response.text or ""
+        except Exception as e:
+            last_exc = e
+            err = str(e)
+            rate_limited = "429" in err or "RESOURCE_EXHAUSTED" in err or "quota" in err.lower()
+            server_err   = any(x in err for x in ("500", "502", "503", "overloaded"))
+
+            if attempt < MAX_RETRIES - 1 and (rate_limited or server_err):
+                backoff = (2 ** attempt) * (10 if rate_limited else 3) + random.uniform(1, 3)
+                print(f"Gemini synthesis {'rate-limited' if rate_limited else 'server error'} "
+                      f"(attempt {attempt+1}/{MAX_RETRIES}) — retry in {backoff:.1f}s")
+                time.sleep(backoff)
+            else:
+                print(f"Gemini synthesis error ({type(e).__name__}): {e}")
+                return ""
+
+    print(f"Gemini synthesis: all {MAX_RETRIES} attempts failed. Last: {last_exc}")
+    return ""
 
 
 # ─── Video Synthesis ──────────────────────────────────────────────────────────
@@ -70,6 +169,10 @@ def synthesize_video(events: List[Dict], video_name: str) -> Dict[str, Any]:
         alert_stage = e.get("alert", {}).get("stage", "none") if isinstance(e.get("alert"), dict) else "none"
         alert_score = e.get("alert", {}).get("score", 0) if isinstance(e.get("alert"), dict) else 0
 
+        # Replace failed Gemini Vision captions with a label-based fallback
+        if caption.strip().lower() in _API_ERROR_CAPTIONS:
+            caption = f"[visual details unavailable — label={label}, people={people}]"
+
         clips_context.append(
             f"[{_fmt_time(start)}–{_fmt_time(end)}] "
             f"label={label} people={people} alert={alert_stage}({alert_score:.2f})\n"
@@ -78,7 +181,7 @@ def synthesize_video(events: List[Dict], video_name: str) -> Dict[str, Any]:
 
     clips_text = "\n\n".join(clips_context)
 
-    prompt = f"""You are an expert video surveillance analyst. Analyze these chronological clips from a video named "{video_name}" and provide a comprehensive assessment.
+    prompt = f"""You are an expert video surveillance analyst. Analyze these chronological clips from security camera footage (file: {video_name}) and provide a comprehensive assessment.
 
 CLIPS:
 {clips_text}
@@ -120,6 +223,8 @@ Be accurate and specific. Do not hallucinate events that weren't described in th
         if cleaned.startswith("json"):
             cleaned = cleaned[4:]
         cleaned = cleaned.strip()
+        # Escape any literal control characters inside JSON string values
+        cleaned = _clean_json_string(cleaned)
 
         result = json.loads(cleaned)
         # Validate required fields
@@ -223,6 +328,8 @@ def _build_chat_prompt(query: str, relevant_events: List[Dict], video_summary: O
             label = e["event"].get("label", "")
         elif e.get("event_label"):
             label = e["event_label"]
+        if caption.strip().lower() in _API_ERROR_CAPTIONS:
+            caption = f"[visual details unavailable — infer from label={label}]"
         events_context.append(f"  Clip {i} [{_fmt_time(start)}–{_fmt_time(end)}]: {label} — {caption}")
 
     events_text = "\n".join(events_context)
@@ -264,19 +371,32 @@ async def chat_answer_stream(
     loop = asyncio.get_event_loop()
 
     def _run_stream():
-        try:
-            client = _get_client()
-            for chunk in client.models.generate_content_stream(
-                model=MODEL_ID,
-                contents=prompt,
-            ):
-                text = chunk.text or ""
-                if text:
-                    loop.call_soon_threadsafe(queue.put_nowait, text)
-        except Exception as e:
-            print(f"Gemini stream error: {e}")
-        finally:
-            loop.call_soon_threadsafe(queue.put_nowait, None)  # sentinel
+        import time, random
+        MAX_RETRIES = 3
+        for attempt in range(MAX_RETRIES):
+            try:
+                client = _get_client()
+                for chunk in client.models.generate_content_stream(
+                    model=MODEL_ID,
+                    contents=prompt,
+                ):
+                    text = chunk.text or ""
+                    if text:
+                        loop.call_soon_threadsafe(queue.put_nowait, text)
+                break  # stream completed successfully
+            except Exception as e:
+                err = str(e)
+                rate_limited = "429" in err or "RESOURCE_EXHAUSTED" in err or "quota" in err.lower()
+                server_err   = any(x in err for x in ("500", "502", "503", "overloaded"))
+                if attempt < MAX_RETRIES - 1 and (rate_limited or server_err):
+                    backoff = (2 ** attempt) * (8 if rate_limited else 2) + random.uniform(1, 2)
+                    print(f"Gemini stream {'rate-limited' if rate_limited else 'server error'} "
+                          f"(attempt {attempt+1}/{MAX_RETRIES}) — retry in {backoff:.1f}s")
+                    time.sleep(backoff)
+                else:
+                    print(f"Gemini stream error ({type(e).__name__}): {e}")
+                    break
+        loop.call_soon_threadsafe(queue.put_nowait, None)  # sentinel always sent
 
     thread = threading.Thread(target=_run_stream, daemon=True)
     thread.start()

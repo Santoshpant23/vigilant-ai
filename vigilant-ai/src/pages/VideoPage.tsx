@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom'
 import {
     ArrowLeft, Shield, Clock, Users, Zap, Send, Search, Loader2,
     AlertTriangle, ChevronDown, ChevronUp, Activity, Eye, BarChart3,
-    Tag, Brain, Cpu, Server
+    Tag, Brain, Cpu, Server, Download, Globe, FileText
 } from 'lucide-react'
 import { api, ev, type EventData, type VideoSummary, type InsightsData, type VideoInfo } from '../api'
 
@@ -45,7 +45,9 @@ export default function VideoPage() {
     const [summary, setSummary]     = useState<VideoSummary | null>(null)
     const [videoInfo, setVideoInfo] = useState<VideoInfo | null>(null)
     const [loading, setLoading]     = useState(true)
-    const [tab, setTab]             = useState<'chat' | 'alerts' | 'events' | 'insights'>('chat')
+    const [tab, setTab]             = useState<'chat' | 'alerts' | 'events' | 'insights' | 'memory'>('chat')
+    const [reportLoading, setReportLoading] = useState(false)
+    const [pdfLoading, setPdfLoading] = useState(false)
 
     useEffect(() => {
         if (!videoId) return
@@ -103,6 +105,56 @@ export default function VideoPage() {
                             <Shield className="w-3 h-3" /> {alerts.length}
                         </span>
                     )}
+                    {/* Download TXT report */}
+                    <button
+                        title="Download TXT report"
+                        disabled={reportLoading || events.length === 0}
+                        onClick={async () => {
+                            setReportLoading(true)
+                            try {
+                                const res = await fetch(api.videoReportTextUrl(videoId))
+                                if (!res.ok) throw new Error(`HTTP ${res.status}`)
+                                const blob = await res.blob()
+                                const blobUrl = URL.createObjectURL(blob)
+                                const a = document.createElement('a')
+                                a.href = blobUrl
+                                a.download = `report_${videoId}.txt`
+                                document.body.appendChild(a)
+                                a.click()
+                                document.body.removeChild(a)
+                                URL.revokeObjectURL(blobUrl)
+                            } finally { setReportLoading(false) }
+                        }}
+                        className="shrink-0 flex items-center gap-1 px-2 py-1.5 text-[10px] font-medium text-zinc-400 hover:text-zinc-200 bg-zinc-800/50 hover:bg-zinc-800 border border-zinc-700/40 rounded-lg transition-all disabled:opacity-30"
+                    >
+                        {reportLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <FileText className="w-3 h-3" />}
+                        TXT
+                    </button>
+                    {/* Download PDF report */}
+                    <button
+                        title="Download PDF report"
+                        disabled={pdfLoading || events.length === 0}
+                        onClick={async () => {
+                            setPdfLoading(true)
+                            try {
+                                const res = await fetch(api.videoReportPdfUrl(videoId))
+                                if (!res.ok) throw new Error(`HTTP ${res.status}`)
+                                const blob = await res.blob()
+                                const blobUrl = URL.createObjectURL(blob)
+                                const a = document.createElement('a')
+                                a.href = blobUrl
+                                a.download = `report_${videoId}.pdf`
+                                document.body.appendChild(a)
+                                a.click()
+                                document.body.removeChild(a)
+                                URL.revokeObjectURL(blobUrl)
+                            } finally { setPdfLoading(false) }
+                        }}
+                        className="shrink-0 flex items-center gap-1 px-2 py-1.5 text-[10px] font-medium text-amber-400 hover:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 rounded-lg transition-all disabled:opacity-30"
+                    >
+                        {pdfLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+                        PDF
+                    </button>
                 </div>
             </header>
 
@@ -173,7 +225,7 @@ export default function VideoPage() {
             {/* Tabs */}
             <div className="border-b border-zinc-800/60 bg-zinc-900/20 backdrop-blur-sm sticky top-[57px] z-20">
                 <div className="max-w-5xl mx-auto px-4 sm:px-6 flex gap-1">
-                    {(['chat', 'alerts', 'events', 'insights'] as const).map(t => (
+                    {(['chat', 'alerts', 'events', 'insights', 'memory'] as const).map(t => (
                         <button
                             key={t}
                             onClick={() => setTab(t)}
@@ -185,7 +237,8 @@ export default function VideoPage() {
                         >
                             {t === 'alerts'   ? `Alerts (${alerts.length})` :
                              t === 'events'   ? `Events (${events.length})` :
-                             t === 'insights' ? 'Insights' : 'Chat'}
+                             t === 'insights' ? 'Insights' :
+                             t === 'memory'   ? 'Memory' : 'Chat'}
                         </button>
                     ))}
                 </div>
@@ -204,6 +257,8 @@ export default function VideoPage() {
                     <CardList items={alerts} emptyIcon={Shield} emptyText="No alerts detected" />
                 ) : tab === 'insights' ? (
                     <InsightsPanel videoId={videoId} />
+                ) : tab === 'memory' ? (
+                    <MemoryPanel videoId={videoId} />
                 ) : (
                     <CardList items={events} emptyIcon={Activity} emptyText="No events" />
                 )}
@@ -353,7 +408,7 @@ function ChatPanel({ videoId }: { videoId: string }) {
         try {
             const stream = api.chatStream(q, videoId, 8,
                 // Phase 1: results arrive immediately — show clips before Gemini finishes
-                (count, results) => {
+                (_count, results) => {
                     setMessages(prev => prev.map(m => m.id === loadId
                         ? { ...m, loading: false, streaming: true, results, text: m.text }
                         : m
@@ -488,6 +543,181 @@ function ChatPanel({ videoId }: { videoId: string }) {
                     </button>
                 </div>
             </div>
+        </div>
+    )
+}
+
+// ─── MemoryPanel — Cross-Video Intelligence via Supermemory ───────────────────
+
+function MemoryPanel({ videoId }: { videoId: string }) {
+    const [query, setQuery]       = useState('')
+    const [loading, setLoading]   = useState(false)
+    const [scoped, setScoped]     = useState(false)
+    const [result, setResult]     = useState<{ answer: string; memories: Array<{ content: string; score: number; metadata: Record<string, unknown> }>; configured: boolean } | null>(null)
+    const [error, setError]       = useState<string | null>(null)
+
+    const handleQuery = async () => {
+        const q = query.trim()
+        if (!q || loading) return
+        setLoading(true)
+        setError(null)
+        setResult(null)
+        try {
+            const data = await api.queryMemory(q, scoped ? videoId : undefined)
+            setResult(data)
+        } catch (e) {
+            setError(String(e))
+        } finally {
+            setLoading(false)
+        }
+    }
+
+    const suggestions = [
+        'Any prior incidents involving assault?',
+        'Have similar fights been detected before?',
+        'Show all high-risk incidents',
+        'Shoplifting near an entrance?',
+    ]
+
+    return (
+        <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+            {/* Explanation */}
+            <div className="bg-zinc-900/70 backdrop-blur-lg border border-zinc-800/50 rounded-xl p-4 flex gap-3">
+                <Globe className="w-5 h-5 text-indigo-400 shrink-0 mt-0.5" />
+                <div>
+                    <p className="text-sm font-semibold text-zinc-200 mb-1">Cross-Video Intelligence</p>
+                    <p className="text-xs text-zinc-500 leading-relaxed">
+                        Query persistent memory across <span className="text-zinc-300">all</span> processed videos.
+                        Supermemory stores behavioral intelligence from every analyzed recording — find patterns across time, locations, and incidents.
+                    </p>
+                </div>
+            </div>
+
+            {/* Query input */}
+            <div className="bg-zinc-900/70 backdrop-blur-lg border border-zinc-800/50 rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                    <p className="text-[10px] text-zinc-500 uppercase tracking-wider font-semibold">Natural Language Query</p>
+                    <label className="flex items-center gap-1.5 text-xs text-zinc-500 cursor-pointer select-none">
+                        <input
+                            type="checkbox"
+                            checked={scoped}
+                            onChange={e => setScoped(e.target.checked)}
+                            className="w-3 h-3 accent-indigo-500"
+                        />
+                        This video only
+                    </label>
+                </div>
+                <div className="flex gap-2">
+                    <input
+                        type="text"
+                        value={query}
+                        onChange={e => setQuery(e.target.value)}
+                        onKeyDown={e => e.key === 'Enter' && handleQuery()}
+                        placeholder="e.g. Has anyone been assaulted in this area before?"
+                        className="flex-1 px-3 py-2.5 bg-zinc-800/80 border border-zinc-700/60 rounded-xl text-sm text-zinc-100 placeholder-zinc-600 outline-none transition-all focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/20"
+                    />
+                    <button
+                        onClick={handleQuery}
+                        disabled={loading || !query.trim()}
+                        className="px-4 py-2.5 bg-gradient-to-br from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:from-zinc-800 disabled:to-zinc-800 rounded-xl transition-all disabled:opacity-40 text-white text-sm font-medium"
+                    >
+                        {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+                    </button>
+                </div>
+
+                {/* Suggestion chips */}
+                {!result && !loading && (
+                    <div className="flex flex-wrap gap-1.5">
+                        {suggestions.map(s => (
+                            <button
+                                key={s}
+                                onClick={() => setQuery(s)}
+                                className="text-[10px] px-2.5 py-1 bg-zinc-800/60 text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800 border border-zinc-700/30 rounded-lg transition-all"
+                            >
+                                {s}
+                            </button>
+                        ))}
+                    </div>
+                )}
+            </div>
+
+            {/* Loading */}
+            {loading && (
+                <div className="flex items-center justify-center gap-2 py-8 text-zinc-500 text-sm">
+                    <div className="flex gap-1">
+                        <span className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+                        <span className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+                        <span className="w-1.5 h-1.5 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+                    </div>
+                    Searching memory…
+                </div>
+            )}
+
+            {/* Error */}
+            {error && (
+                <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 text-sm text-red-400">
+                    {error}
+                </div>
+            )}
+
+            {/* Not configured */}
+            {result && !result.configured && (
+                <div className="bg-zinc-900/70 border border-zinc-800/50 rounded-xl p-5 text-center space-y-2">
+                    <Globe className="w-8 h-8 text-zinc-600 mx-auto" />
+                    <p className="text-sm text-zinc-400">Supermemory is not configured.</p>
+                    <p className="text-xs text-zinc-600">Set <code className="bg-zinc-800 px-1.5 py-0.5 rounded font-mono">SUPERMEMORY_API_KEY</code> in your backend environment to enable cross-video intelligence.</p>
+                </div>
+            )}
+
+            {/* Results */}
+            {result && result.configured && (
+                <div className="space-y-4 animate-fade-up">
+                    {/* Synthesized answer */}
+                    <div className="bg-zinc-900/70 backdrop-blur-lg border border-indigo-500/20 rounded-xl p-4"
+                         style={{ borderLeft: '3px solid #6366f1' }}>
+                        <div className="flex items-center gap-2 mb-2.5">
+                            <Brain className="w-4 h-4 text-indigo-400" />
+                            <span className="text-[10px] text-indigo-400 uppercase tracking-wider font-semibold">Intelligence Synthesis</span>
+                        </div>
+                        <p className="text-sm text-zinc-300 leading-relaxed">{result.answer}</p>
+                    </div>
+
+                    {/* Memory chunks */}
+                    {result.memories.length > 0 && (
+                        <div className="space-y-2">
+                            <p className="text-[10px] text-zinc-600 uppercase tracking-wider font-semibold px-1">
+                                {result.memories.length} Matching Intelligence Record{result.memories.length !== 1 ? 's' : ''}
+                            </p>
+                            {result.memories.map((mem, i) => (
+                                <div key={i} className="bg-zinc-900/50 border border-zinc-800/40 rounded-xl p-3.5 animate-fade-up"
+                                     style={{ animationDelay: `${i * 80}ms` }}>
+                                    <div className="flex items-center justify-between mb-2">
+                                        <div className="flex items-center gap-1.5">
+                                            <FileText className="w-3 h-3 text-zinc-600" />
+                                            <span className="text-[10px] text-zinc-600 font-mono">Record #{i + 1}</span>
+                                        </div>
+                                        {mem.score > 0 && (
+                                            <span className="text-[10px] text-zinc-600 font-mono">
+                                                score {mem.score.toFixed(3)}
+                                            </span>
+                                        )}
+                                    </div>
+                                    <p className="text-xs text-zinc-400 leading-relaxed line-clamp-4 whitespace-pre-line">
+                                        {mem.content.slice(0, 400)}
+                                        {mem.content.length > 400 && '…'}
+                                    </p>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
+                    {result.memories.length === 0 && (
+                        <p className="text-center text-sm text-zinc-600 py-4">
+                            No matching intelligence records found.
+                        </p>
+                    )}
+                </div>
+            )}
         </div>
     )
 }

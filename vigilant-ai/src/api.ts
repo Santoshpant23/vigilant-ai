@@ -58,6 +58,60 @@ export interface InsightsData {
   total_alerts: number;
 }
 
+export interface IncidentReport {
+  report_id: string;
+  video_id: string;
+  video_name: string;
+  generated_at: string;
+  title: string;
+  classification: string;
+  severity: string;
+  executive_summary: string;
+  incident_window: { start: string; end: string; duration_s: number };
+  parties: { total_persons: number; perpetrators_estimated: number; victims_estimated: number; note: string };
+  key_moments: Array<{ time: string; description: string }>;
+  physical_indicators: { contact_detected: boolean; max_contact_score: number; sustained: boolean };
+  recommendations: string[];
+  evidence_clips: Array<{ clip_id: string; time_start: string; time_end: string; stage: string; score: number; caption: string }>;
+  total_alerts: number;
+  total_events: number;
+}
+
+export interface MemoryQueryResult {
+  query: string;
+  answer: string;
+  memories: Array<{ content: string; score: number; metadata: Record<string, unknown> }>;
+  configured: boolean;
+}
+
+export interface ModalBenchmark {
+  gpu_type: string;
+  max_containers: number;
+  peak_parallelism: number;
+  total_videos_processed: number;
+  total_subclips_processed: number;
+  total_chunks: number;
+  total_gpu_time_s: number;
+  total_cpu_time_s: number;
+  total_processing_s: number;
+  avg_gpu_time_s: number;
+  avg_cpu_time_s: number;
+  estimated_serial_s: number;
+  speedup_x: number;
+  videos: Array<{ name: string; chunks: number; subclips: number; gpu_time_s: number; cpu_time_s: number; processing_s: number }>;
+}
+
+export interface VectorAIBenchmark {
+  collection: string;
+  dimensions: number;
+  distance_metric: string;
+  model: string;
+  clip_encode_latency_ms: number;
+  hybrid_search_latency_ms: number;
+  total_vectors: number;
+  results_returned: number;
+}
+
 export interface UploadResponse {
   video_id: string;
   video_name: string;
@@ -218,6 +272,25 @@ export const api = {
 
   videoInfo: (videoId: string) =>
     apiFetch<VideoInfo>(`/videos/${videoId}`),
+
+  videoReport: (videoId: string) =>
+    apiFetch<IncidentReport>(`/videos/${videoId}/report`),
+
+  videoReportTextUrl: (videoId: string) =>
+    `${API_BASE}/videos/${videoId}/report?as_text=true`,
+
+  videoReportPdfUrl: (videoId: string) =>
+    `${API_BASE}/videos/${videoId}/report?as_pdf=true`,
+
+  queryMemory: (query: string, videoId?: string) =>
+    apiFetch<MemoryQueryResult>('/memory/query', {
+      method: 'POST',
+      body: JSON.stringify({ query, video_id: videoId }),
+    }),
+
+  modalBenchmarks: () => apiFetch<ModalBenchmark>('/benchmarks/modal'),
+
+  vectoraiBenchmarks: () => apiFetch<VectorAIBenchmark>('/benchmarks/vectorai'),
 
   stats: () => apiFetch<{
     total_videos: number; total_events: number;

@@ -5,7 +5,7 @@ Layer 0  │ Chunker + Motion Scorer        │ Modal CPU  (parallel, one per 5-
 Layer 1  │ Quality Gate                   │ (inside Layer 0)
 Layer 2  │ YOLO Detection + Tracking      │ Modal GPU — A100  (one per 10s sub-clip)
 Layer 3  │ CLIP ViT-L/14 Embeddings       │ Modal GPU — A100  (same container)
-Layer 4  │ Gemini 2.0 Flash Vision        │ API call  (from GPU container, no censorship)
+Layer 4  │ Gemini 2.5 Pro Vision          │ API call  (best reasoning for subtle actions)
 Layer 5  │ Signal-based Event Labeling    │ in-process (GPU container)
 Layer 6  │ Alert Scoring (Stage A/B/C)    │ in-process (GPU container)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -56,8 +56,8 @@ ALERT_C_THRESHOLD = 0.70
 YOLO_CONF         = 0.25           # lower = catch more subtle detections
 YOLO_MODEL        = "yolo11l.pt"
 CLIP_MODEL_ID     = "openai/clip-vit-large-patch14"
-GEMINI_MODEL_ID   = "gemini-2.0-flash"             # vision API — no censorship, fast
-GEMINI_API_KEY    = os.environ.get("GEMINI_API_KEY", "AIzaSyABZMPfjVnsPu3aYpnuFqhORorteVao6wo")
+GEMINI_MODEL_ID   = "gemini-2.5-pro"               # vision API — best reasoning for subtle actions
+GEMINI_API_KEY    = os.environ.get("GEMINI_API_KEY", "")
 MODEL_CACHE_DIR   = "/models"      # path inside Modal Volume
 
 # Expanded COCO classes to detect beyond just person/vehicle
@@ -66,6 +66,55 @@ EXPANDED_OBJECTS  = {"backpack", "handbag", "suitcase", "bottle", "chair",
 VEHICLE_CLASSES   = {"car", "truck", "bus", "motorcycle", "bicycle", "forklift"}
 
 RESULTS_DIR = Path("results")      # local output directory
+
+
+# ─── JSON Cleaner (local copy — services/ not available in Modal container) ───
+
+def _clean_json_string(raw: str) -> str:
+    """
+    Fix two classes of Gemini output bugs before json.loads():
+    1. Literal control chars (\\n, \\r, \\t) inside JSON string values.
+    2. Unescaped double-quotes embedded inside JSON string values,
+       e.g. "description": "The officer struck the "detainee" while..."
+    Uses lookahead: if the char after " is a JSON structural delimiter
+    (:, ,, }, ]) then it's a closing quote; otherwise escape it as \\".
+    """
+    chars = list(raw)
+    n = len(chars)
+    result: list = []
+    in_string = False
+    escape_next = False
+    i = 0
+    while i < n:
+        ch = chars[i]
+        if escape_next:
+            result.append(ch); escape_next = False; i += 1; continue
+        if ch == '\\' and in_string:
+            result.append(ch); escape_next = True; i += 1; continue
+        if ch == '"':
+            if not in_string:
+                in_string = True; result.append(ch)
+            else:
+                j = i + 1
+                while j < n and chars[j] in ' \t\r\n':
+                    j += 1
+                next_nws = chars[j] if j < n else ''
+                if next_nws in (':', ',', '}', ']', ''):
+                    in_string = False; result.append(ch)
+                else:
+                    result.append('\\"')
+            i += 1; continue
+        if in_string:
+            if ch == '\n':         result.append('\\n')
+            elif ch == '\r':       result.append('\\r')
+            elif ch == '\t':       result.append('\\t')
+            elif ord(ch) < 0x20:  result.append(f'\\u{ord(ch):04x}')
+            else:                  result.append(ch)
+        else:
+            result.append(ch)
+        i += 1
+    return ''.join(result)
+
 
 # ─── Modal Volumes ─────────────────────────────────────────────────────────────
 model_vol = modal.Volume.from_name("vigilant-model-weights", create_if_missing=True)
@@ -89,7 +138,7 @@ vigilant_image = (
         "numpy",
         "huggingface_hub",
         "accelerate>=0.26.0",
-        "google-genai>=1.0.0",
+        "google-genai>=1.5.0,<2.0.0",  # pin minor — >2.0 has breaking API changes
     ])
     .add_local_python_source("workers")
 )
@@ -448,11 +497,28 @@ class FeatureExtractor:
 
         max_dwell = max((t["dwell_seconds"] for t in track_summaries), default=0.0)
 
-        # ── Keyframes: 5 evenly spaced frames ─────────────────────────────────
-        kf_indices = [int(i * (len(frames) - 1) / 4) for i in range(5)]
+        # ── Keyframes: up to 8 frames, biased toward the action zone ─────────
+        # Theft/assault actions typically complete in the last 30-40% of a clip.
+        # Uniform 5-frame sampling creates a 2.5s dead gap at 75-100% where
+        # the critical grab/strike moment falls and is never seen by Gemini.
+        # Fix: add 4 frames densely in the last 35% of the clip.
+        n = len(frames)
+        if n <= 8:
+            kf_indices = list(range(n))
+        else:
+            kf_indices = sorted(set([
+                0,               # 0%  — entry/context
+                n // 4,          # 25% — early movement
+                n // 2,          # 50% — mid approach
+                int(n * 0.65),   # 65% — late approach
+                int(n * 0.75),   # 75% — action start
+                int(n * 0.85),   # 85% — action peak  (catches grab/strike)
+                int(n * 0.93),   # 93% — action completing
+                n - 1,           # 100% — final state (object gone?)
+            ]))
         kf_pil: List = []
         for ki in kf_indices:
-            _, bgr = frames[min(ki, len(frames)-1)]
+            _, bgr = frames[min(ki, n - 1)]
             kf_pil.append(Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)))
 
         # ── Layer 3 — CLIP Embedding (avg over keyframes) ─────────────────────
@@ -499,8 +565,8 @@ class FeatureExtractor:
         # VLM boolean flags can force high-confidence hypotheses
         if vlm_data.get("is_fighting") and not any(h["label"] == "physical_altercation" for h in hypotheses):
             hypotheses.insert(0, {"label": "physical_altercation", "confidence": 0.85, "severity": "high"})
-        if vlm_data.get("is_stealing") and not any(h["label"] == "suspicious_behavior" for h in hypotheses):
-            hypotheses.insert(0, {"label": "suspicious_behavior", "confidence": 0.80, "severity": "medium"})
+        if vlm_data.get("is_stealing") and not any(h["label"] == "theft_detected" for h in hypotheses):
+            hypotheses.insert(0, {"label": "theft_detected", "confidence": 0.85, "severity": "high"})
 
         # Primary event = top hypothesis
         if hypotheses:
@@ -613,17 +679,19 @@ class FeatureExtractor:
         client = genai.Client(api_key=GEMINI_API_KEY)
 
         prompt_text = (
-            f"You are a Forensic Video Analyst reviewing {len(keyframes)} sequential CCTV keyframes. "
-            "These frames are from a security camera. Your job is objective, accurate description. "
-            "Do NOT use euphemisms. If you see punching, say punching. "
-            "If you see someone concealing merchandise, say that explicitly. "
-            "Pay close attention to hands and body contact between people.\n\n"
-            "Respond ONLY with raw JSON (no markdown, no code fences):\n"
-            '{"description": "Precise chronological description of what is happening. '
-            'Name physical actions explicitly.", '
-            '"is_fighting": true_or_false, '
-            '"is_stealing": true_or_false, '
-            '"is_erratic": true_or_false}'
+            f"You are a Forensic Video Analyst. You have {len(keyframes)} CCTV keyframes in chronological order.\n\n"
+            "OUTPUT ONLY a raw JSON object. No preamble, no steps text, no markdown, no explanation outside the JSON.\n\n"
+            "In the 'description' field encode ALL of the following in one coherent paragraph:\n"
+            "  (a) What objects are visible on tables/surfaces in the FIRST frame (e.g. 'black headphones on table')\n"
+            "  (b) What the person's hands do in each frame — any reaching, touching, grabbing, pocketing, striking\n"
+            "  (c) Whether any surface object from the first frame is ABSENT in the last frame and was taken\n\n"
+            "Naming rules (non-negotiable):\n"
+            "  - 'picks up headphones from table' NOT 'interacts with items'\n"
+            "  - 'officer punches prone detainee' NOT 'officer applies force'\n"
+            "  - If any object is missing in the last frame that was present in the first, state it was taken\n\n"
+            "Set is_stealing=true if any object is removed from a surface by the individual.\n"
+            "Set is_fighting=true if any person physically strikes or assaults another.\n\n"
+            'Output exactly: {"description": "...", "is_fighting": true_or_false, "is_stealing": true_or_false, "is_erratic": true_or_false}'
         )
 
         # Build parts: JPEG images first, then text prompt
@@ -634,19 +702,67 @@ class FeatureExtractor:
             parts.append(types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"))
         parts.append(types.Part.from_text(text=prompt_text))
 
-        try:
-            response = client.models.generate_content(
-                model=GEMINI_MODEL_ID,
-                contents=parts,
-                config=types.GenerateContentConfig(
-                    temperature=0.1,
-                    max_output_tokens=512,
-                ),
-            )
-            raw = (response.text or "").strip()
-        except Exception as e:
-            print(f"  ⚠️ Gemini API error: {e}")
-            return {"description": "API error", "is_fighting": False, "is_stealing": False, "is_erratic": False}
+        # ── Retry loop: exponential backoff for rate limits + transient errors ──
+        # Root cause of intermittent "API error": Modal fires ALL sub-clip containers
+        # in parallel via .map(). Every container finishes YOLO+CLIP at the same
+        # moment and hammers Gemini simultaneously. gemini-2.5-pro free tier = 5 RPM.
+        # 11 sub-clips → 6 instantly fail with 429. Fix: jitter + retry.
+        import time as _time, random as _random, traceback as _tb
+
+        _FAIL = {"description": "API error", "is_fighting": False,
+                 "is_stealing": False, "is_erratic": False}
+
+        # Initial jitter: spread parallel container calls over 0-5s so they
+        # don't all slam Gemini at the same millisecond.
+        _time.sleep(_random.uniform(0, 5))
+
+        MAX_RETRIES = 4
+        raw = ""
+        _last_exc = None
+
+        for _attempt in range(MAX_RETRIES):
+            try:
+                print(f"  🔑 Gemini (attempt {_attempt+1}/{MAX_RETRIES}) "
+                      f"key=...{GEMINI_API_KEY[-6:]} model={GEMINI_MODEL_ID}")
+                response = client.models.generate_content(
+                    model=GEMINI_MODEL_ID,
+                    contents=parts,
+                    config=types.GenerateContentConfig(
+                        temperature=0.1,
+                        max_output_tokens=8192,  # gemini-2.5-pro uses thinking tokens; 1024 truncates JSON
+                    ),
+                )
+                raw = (response.text or "").strip()
+                if not raw:
+                    try:
+                        finish = response.candidates[0].finish_reason if response.candidates else "unknown"
+                        print(f"  ⚠️ Gemini empty response (finish_reason={finish}) — safety filter")
+                    except Exception:
+                        print(f"  ⚠️ Gemini empty response — safety filter")
+                    return _FAIL
+                break  # ← success
+            except Exception as _e:
+                _last_exc = _e
+                _err = str(_e)
+                _rate_limited = "429" in _err or "RESOURCE_EXHAUSTED" in _err or "quota" in _err.lower()
+                _server_err   = any(x in _err for x in ("500", "502", "503", "overloaded"))
+                _network_err  = any(x in _err.lower() for x in ("timeout", "timed out", "connection", "ssl", "errno", "socket", "reset"))
+
+                if _attempt < MAX_RETRIES - 1 and (_rate_limited or _server_err or _network_err):
+                    # Rate limit: wait longer (15s base × 2^attempt). Server error: 4s base.
+                    _backoff = (2 ** _attempt) * (15 if _rate_limited else 4) + _random.uniform(1, 4)
+                    print(f"  ⚠️ Gemini {'rate-limited' if _rate_limited else 'server error'} "
+                          f"(attempt {_attempt+1}/{MAX_RETRIES}) — retry in {_backoff:.1f}s")
+                    _time.sleep(_backoff)
+                else:
+                    # Non-retryable (403 bad key, 404 bad model) or all retries used
+                    print(f"  ❌ Gemini failed ({type(_e).__name__}): {_e}")
+                    print(_tb.format_exc())
+                    return _FAIL
+        else:
+            # for-loop completed without break → all retries exhausted
+            print(f"  ❌ Gemini: all {MAX_RETRIES} attempts failed. Last: {_last_exc}")
+            return _FAIL
 
         # Strip markdown fences if present
         if raw.startswith("```"):
@@ -657,8 +773,16 @@ class FeatureExtractor:
             raw = raw.lstrip()[4:]
         raw = raw.strip()
 
+        # Safety net: if preamble text slipped through, extract the JSON object
+        # e.g. Gemini outputs "Step 1: ...\n\n{...}" — grab from first { to last }
+        brace_start = raw.find('{')
+        brace_end   = raw.rfind('}')
+        if brace_start > 0 and brace_end > brace_start:
+            raw = raw[brace_start:brace_end + 1]
+
         try:
-            result = json.loads(raw)
+            cleaned = _clean_json_string(raw)
+            result = json.loads(cleaned)
             # Ensure all expected keys exist
             return {
                 "description": str(result.get("description", raw[:200])),

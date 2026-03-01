@@ -95,6 +95,10 @@ EVENT_TAXONOMY: Dict[str, List[str]] = {
         "vandalism",
         "property_damage",
     ],
+    "theft": [
+        "theft_detected",
+        "shoplifting_detected",
+    ],
 }
 
 # Severity tiers: critical/high/medium/low
@@ -139,6 +143,10 @@ EVENT_SEVERITY: Dict[str, str] = {
     "fire_smoke_detected": "critical",
     "property_damage": "high",
     "vandalism": "medium",
+
+    # Theft
+    "theft_detected": "high",
+    "shoplifting_detected": "high",
 
     # Legacy / generic
     "after_hours_activity": "medium",
@@ -411,6 +419,39 @@ THREAT_KEYWORDS: Dict[str, Tuple[str, float]] = {
     "burnout": ("vehicle", 0.65),
     "wrong way": ("vehicle", 0.85),
     "ramming": ("vehicle", 1.00),
+
+    # theft / stealing
+    "steal": ("theft", 0.85),
+    "stealing": ("theft", 0.90),
+    "stolen": ("theft", 0.90),
+    "theft": ("theft", 0.90),
+    "thief": ("theft", 0.90),
+    "shoplift": ("theft", 0.95),
+    "shoplifting": ("theft", 0.95),
+    "pickpocket": ("theft", 0.90),
+    "snatch": ("theft", 0.80),
+    "snatching": ("theft", 0.85),
+    "pocket": ("theft", 0.65),
+    "pocketing": ("theft", 0.75),
+    "conceal": ("theft", 0.70),
+    "concealing": ("theft", 0.75),
+    "concealed": ("theft", 0.75),
+    "grab": ("theft", 0.50),
+    "grabs": ("theft", 0.55),
+    "grabbed": ("theft", 0.55),
+    "grabbing": ("theft", 0.55),
+    "takes item": ("theft", 0.80),
+    "takes object": ("theft", 0.80),
+    "pick up": ("theft", 0.45),
+    "picks up": ("theft", 0.50),
+    "picked up": ("theft", 0.50),
+    "remove item": ("theft", 0.75),
+    "removes item": ("theft", 0.75),
+    "removes object": ("theft", 0.75),
+    "object disappears": ("theft", 0.85),
+    "item disappears": ("theft", 0.85),
+    "item missing": ("theft", 0.80),
+    "without paying": ("theft", 0.95),
 
     # abandonment
     "abandoned": ("abandonment", 0.80),
@@ -897,6 +938,17 @@ def label_from_signals(
             acc,
             "fleeing_scene",
             0.55 + 0.10 * motion_n + 0.10 * min(pursuit_strength + running_strength, 2.0),
+        )
+
+    # ── Theft ────────────────────────────────────────────────────────────────
+    theft_strength = threat_by_cat.get("theft", 0.0)
+
+    if theft_strength > 0.0:
+        label = "shoplifting_detected" if theft_strength >= 0.90 else "theft_detected"
+        _add_hypothesis(
+            acc,
+            label,
+            0.60 + min(theft_strength, 2.0) * 0.18,
         )
 
     # ── Environmental ─────────────────────────────────────────────────────────

@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:supermemory.ai)",
+      "WebSearch",
+      "WebFetch(domain:docs.supermemory.ai)",
+      "WebFetch(domain:api.supermemory.ai)"
+    ]
+  }
+}

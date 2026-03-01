@@ -77,6 +77,7 @@ def ingest_results(events_json_path: str, delete_json: bool = False) -> None:
         print(f"  VectorAI: skipped ({e})")
 
     # ── 3. Gemini Synthesis ───────────────────────────────────────────────────
+    synthesis: dict = {}
     try:
         from services.gemini_synthesis import synthesize_video
         print("  Gemini: synthesizing video summary...")
@@ -86,7 +87,20 @@ def ingest_results(events_json_path: str, delete_json: bool = False) -> None:
     except Exception as e:
         print(f"  Gemini: synthesis failed ({e})")
 
-    # ── 4. Cleanup ────────────────────────────────────────────────────────────
+    # ── 4. Supermemory — Cross-Video Intelligence ─────────────────────────────
+    try:
+        from services.supermemory_client import store_video_intelligence
+        store_video_intelligence(
+            video_id=video_id,
+            video_name=video_name,
+            synthesis=synthesis,
+            alerts=alerts,
+            duration_s=data.get("duration_s", 0),
+        )
+    except Exception as e:
+        print(f"  Supermemory: skipped ({e})")
+
+    # ── 5. Cleanup ────────────────────────────────────────────────────────────
     if delete_json:
         try:
             os.remove(path)

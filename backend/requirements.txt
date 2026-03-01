@@ -9,6 +9,9 @@ modal                          # Modal SDK — run with: pip install modal
 fastapi[all]
 pydantic>=2.0
 
+# PDF report generation
+fpdf2>=2.7.0
+
 # SQLite is built into Python — no install needed.
 
 # ─────────────────────────────────────────────────────────────────────────────
