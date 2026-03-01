@@ -59,6 +59,8 @@ CLIP_MODEL_ID     = "openai/clip-vit-large-patch14"
 GEMINI_MODEL_ID   = "gemini-2.5-pro"               # vision API — best reasoning for subtle actions
 GEMINI_API_KEY    = os.environ.get("GEMINI_API_KEY", "")
 MODEL_CACHE_DIR   = "/models"      # path inside Modal Volume
+QWEN_MODEL_ID     = "Qwen/Qwen2.5-VL-7B-Instruct"
+QWEN_LOCAL_DIR    = f"{MODEL_CACHE_DIR}/qwen25-vl-7b"  # where weights land in the Volume
 
 # Expanded COCO classes to detect beyond just person/vehicle
 EXPANDED_OBJECTS  = {"backpack", "handbag", "suitcase", "bottle", "chair",
@@ -130,7 +132,7 @@ vigilant_image = (
     ])
     .pip_install([
         "ultralytics>=8.3.0",
-        "transformers>=4.45.0",
+        "transformers>=4.49.0",         # 4.49+ required for Qwen2.5-VL support
         "torch>=2.2.0",
         "torchvision>=0.17.0",
         "Pillow>=10.0.0",
@@ -138,6 +140,7 @@ vigilant_image = (
         "numpy",
         "huggingface_hub",
         "accelerate>=0.26.0",
+        "qwen-vl-utils>=0.0.8",         # multi-image preprocessing for Qwen2.5-VL
         "google-genai>=1.5.0,<2.0.0",  # pin minor — >2.0 has breaking API changes
     ])
     .add_local_python_source("workers")
@@ -156,9 +159,14 @@ app = modal.App("vigilant-ai", image=vigilant_image)
 )
 def download_models():
     """
-    One-time setup: downloads YOLO + CLIP weights into the Modal Volume.
-    Captioning is handled by Gemini API (no local VLM weights needed).
-    After this runs, containers read from the volume — no internet needed.
+    One-time setup: downloads YOLO + CLIP + Qwen2.5-VL-7B weights into the Modal Volume.
+    Run once with: modal run workers/inference.py::download_models
+    After this, containers read from the volume — no internet needed per inference.
+
+    Model sizes:
+      YOLOv11-L       ~  140 MB
+      CLIP ViT-L/14   ~  890 MB
+      Qwen2.5-VL-7B   ~ 15.5 GB  (BF16)
     """
     import os, shutil, glob
     os.environ["HF_HOME"]            = MODEL_CACHE_DIR
@@ -167,6 +175,7 @@ def download_models():
 
     from ultralytics import YOLO
     from transformers import CLIPModel, CLIPProcessor
+    from huggingface_hub import snapshot_download
 
     print("⬇️  YOLOv11-L...")
     YOLO(YOLO_MODEL)
@@ -181,9 +190,19 @@ def download_models():
     CLIPModel.from_pretrained(CLIP_MODEL_ID,     cache_dir=MODEL_CACHE_DIR)
     CLIPProcessor.from_pretrained(CLIP_MODEL_ID, cache_dir=MODEL_CACHE_DIR)
 
+    print(f"⬇️  Qwen2.5-VL-7B-Instruct (~15.5 GB, BF16) — this takes a few minutes...")
+    # Use snapshot_download: streams files to disk without loading into CPU RAM.
+    # Saves to QWEN_LOCAL_DIR inside the persistent Modal Volume.
+    snapshot_download(
+        repo_id=QWEN_MODEL_ID,
+        local_dir=QWEN_LOCAL_DIR,
+        ignore_patterns=["*.msgpack", "*.h5", "original/"],  # skip non-PyTorch formats
+    )
+    print(f"  ✅ Qwen2.5-VL-7B saved → {QWEN_LOCAL_DIR}")
+
     model_vol.commit()
-    print("✅ YOLO + CLIP saved to Modal Volume 'vigilant-model-weights'")
-    print("ℹ️  Captioning handled by Gemini 2.0 Flash API — no VLM weights needed")
+    print("✅ All models saved to Modal Volume 'vigilant-model-weights'")
+    print("   YOLO + CLIP + Qwen2.5-VL-7B (3 neural networks per GPU container)")
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -360,11 +379,21 @@ class FeatureExtractor:
 
     @modal.enter()
     def load_models(self):
-        """Runs once per container start. Reads from Modal Volume — no download."""
+        """
+        Runs once per container start. Reads all models from Modal Volume.
+
+        Three neural networks loaded onto A100 GPU:
+          1. YOLOv11-L          — detection + ByteTrack multi-object tracking
+          2. CLIP ViT-L/14      — 768-dim semantic embeddings for vector search
+          3. Qwen2.5-VL-7B      — on-device visual reasoning, forensic captioning
+        """
         import os
         import torch
         from ultralytics import YOLO
-        from transformers import CLIPModel, CLIPProcessor
+        from transformers import (
+            CLIPModel, CLIPProcessor,
+            Qwen2_5_VLForConditionalGeneration, AutoProcessor,
+        )
 
         os.environ["HF_HOME"]            = MODEL_CACHE_DIR
         os.environ["TRANSFORMERS_CACHE"] = MODEL_CACHE_DIR
@@ -373,9 +402,11 @@ class FeatureExtractor:
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         print(f"🚀 Container | device={self.device} | gpu={GPU_TYPE}")
 
+        # ── Model 1: YOLO ─────────────────────────────────────────────────────
         self.yolo = YOLO(YOLO_MODEL)
         print("✅ YOLOv11-L")
 
+        # ── Model 2: CLIP ─────────────────────────────────────────────────────
         self.clip_model     = CLIPModel.from_pretrained(
             CLIP_MODEL_ID, cache_dir=MODEL_CACHE_DIR
         ).to(self.device)
@@ -383,7 +414,26 @@ class FeatureExtractor:
             CLIP_MODEL_ID, cache_dir=MODEL_CACHE_DIR
         )
         self.clip_model.eval()
-        print(f"✅ CLIP ViT-L/14 | 🟢 Container ready on {GPU_TYPE}")
+        print("✅ CLIP ViT-L/14")
+
+        # ── Model 3: Qwen2.5-VL-7B ───────────────────────────────────────────
+        # Loaded in BF16 — uses ~15.5 GB VRAM. Total with YOLO+CLIP: ~19 GB / 40 GB A100.
+        # SDPA attention (PyTorch built-in) — no flash-attn compilation needed.
+        self.qwen_model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+            QWEN_LOCAL_DIR,
+            torch_dtype=torch.bfloat16,
+            attn_implementation="sdpa",
+            device_map="cuda",
+        )
+        # min/max_pixels caps the token budget per image frame.
+        # 640*28*28 ≈ 501K pixels → ~640 tokens/image → 8 frames = ~5120 image tokens total.
+        self.qwen_processor = AutoProcessor.from_pretrained(
+            QWEN_LOCAL_DIR,
+            min_pixels=256 * 28 * 28,
+            max_pixels=640 * 28 * 28,
+        )
+        self.qwen_model.eval()
+        print(f"✅ Qwen2.5-VL-7B | 🟢 3 models loaded on {GPU_TYPE}")
 
     @modal.method()
     def extract_from_window(self, window: Dict) -> Dict:
@@ -657,6 +707,12 @@ class FeatureExtractor:
             "_clip_embedding":     clip_vec,
             "_track_trajectories": track_trajectories,
 
+            # Benchmark telemetry — real measured inference times per clip
+            "_benchmark": {
+                "qwen_inference_ms": vlm_data.get("_qwen_ms", 0),
+                "models_on_gpu":     ["yolo11l", "clip-vit-l14", "qwen2.5-vl-7b"],
+            },
+
             "processed_at":   datetime.utcnow().isoformat() + "Z",
             "processing_gpu": GPU_TYPE,
         }
@@ -665,12 +721,161 @@ class FeatureExtractor:
 
     def _vlm_caption(self, keyframes: List) -> Dict:
         """
-        Multi-frame caption using Gemini 2.0 Flash Vision API.
+        Dual-model forensic captioning pipeline (runs concurrently on each sub-clip):
 
-        Sends up to 5 JPEG keyframes + a forensic analysis prompt to Gemini.
+          Thread A  →  Qwen2.5-VL-7B  on A100 GPU  (real on-device inference)
+          Thread B  →  Gemini 2.5 Pro via API       (high-quality description)
+
+        Both run at the same time — Gemini's network latency overlaps with Qwen's
+        GPU compute, so total wall time ≈ max(Qwen_time, Gemini_time), not their sum.
+
+        Merge strategy:
+          • description  = Gemini (primary, highest quality) → Qwen if Gemini fails
+          • bool flags   = OR-union of both models (max detection sensitivity)
+            If either model sees a theft or fight, it's flagged.
+        """
+        import threading
+
+        _FAIL = {"description": "API error", "is_fighting": False,
+                 "is_stealing": False, "is_erratic": False}
+
+        # ── Launch Gemini in background thread ────────────────────────────────
+        gemini_result = [_FAIL]
+        gemini_done   = threading.Event()
+
+        def _run_gemini():
+            try:
+                gemini_result[0] = self._vlm_caption_gemini(keyframes)
+            except Exception as e:
+                print(f"  ⚠️  Gemini thread error: {e}")
+            finally:
+                gemini_done.set()
+
+        threading.Thread(target=_run_gemini, daemon=True).start()
+
+        # ── Qwen on GPU while Gemini is in-flight ─────────────────────────────
+        # This is the real GPU inference — YOLO+CLIP+Qwen all running on A100.
+        qwen = self._vlm_caption_qwen(keyframes)
+
+        # ── Wait for Gemini (120s max before giving up) ───────────────────────
+        gemini_done.wait(timeout=120)
+        gemini = gemini_result[0]
+
+        # ── Merge ─────────────────────────────────────────────────────────────
+        gem_desc = gemini.get("description", "")
+        description = (
+            gem_desc
+            if gem_desc and gem_desc.lower() not in ("api error", "api error.", "")
+            else qwen.get("description", "API error")
+        )
+
+        return {
+            "description": description,
+            "is_fighting": gemini.get("is_fighting", False) or qwen.get("is_fighting", False),
+            "is_stealing": gemini.get("is_stealing", False) or qwen.get("is_stealing", False),
+            "is_erratic":  gemini.get("is_erratic",  False) or qwen.get("is_erratic",  False),
+            "_qwen_ms":    qwen.get("_inference_ms", 0),
+        }
+
+    def _vlm_caption_qwen(self, keyframes: List) -> Dict:
+        """
+        Qwen2.5-VL-7B-Instruct — on-device A100 GPU inference.
+        Sends up to 8 CCTV keyframes through the local 7B vision model.
+        Returns structured JSON with boolean flags + brief description.
+        This is the Modal GPU compute layer — real transformer inference, no API calls.
+        """
+        import json, time as _t
+        import torch
+        from qwen_vl_utils import process_vision_info
+
+        _FAIL = {"description": "", "is_fighting": False,
+                 "is_stealing": False, "is_erratic": False, "_inference_ms": 0}
+
+        prompt_text = (
+            f"You are a forensic CCTV analyst. You have {len(keyframes)} chronological "
+            "keyframes from a 10-second security camera clip.\n\n"
+            "OUTPUT ONLY a raw JSON object — no preamble, no markdown, no explanation.\n\n"
+            "In the 'description' field write ONE paragraph stating:\n"
+            "  (a) What objects are visible on surfaces/tables in the FIRST frame\n"
+            "  (b) Exactly what the person's hands do in each frame\n"
+            "  (c) Whether any object present in frame 1 is ABSENT in the last frame\n\n"
+            "Use precise language: 'picks up black headphones from table' not 'interacts with items'.\n"
+            "Set is_stealing=true ONLY IF an object is taken from a table, shelf, counter, or display surface.\n"
+            "  Do NOT set is_stealing=true for: picking something up from the floor, person falling,\n"
+            "  person helping another person, or any action not involving a retail/display surface.\n"
+            "Set is_fighting=true if any person physically strikes, punches, kicks, or assaults another.\n"
+            "Set is_erratic=true if movement is sudden, agitated, or unpredictable.\n\n"
+            'Output exactly: {"description": "...", "is_stealing": false, '
+            '"is_fighting": false, "is_erratic": false}'
+        )
+
+        messages = [{
+            "role": "user",
+            "content": [
+                *[{"type": "image", "image": kf} for kf in keyframes],
+                {"type": "text", "text": prompt_text},
+            ],
+        }]
+
+        t0 = _t.time()
+        try:
+            text_input   = self.qwen_processor.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True
+            )
+            image_inputs, video_inputs = process_vision_info(messages)
+            inputs = self.qwen_processor(
+                text=[text_input],
+                images=image_inputs,
+                videos=video_inputs,
+                padding=True,
+                return_tensors="pt",
+            ).to(self.device)
+
+            with torch.no_grad():
+                output_ids = self.qwen_model.generate(
+                    **inputs,
+                    max_new_tokens=256,
+                    do_sample=False,
+                )
+
+            # Decode only the newly generated tokens (not the input prompt)
+            generated_ids = [
+                out[len(inp):]
+                for inp, out in zip(inputs.input_ids, output_ids)
+            ]
+            raw = self.qwen_processor.batch_decode(
+                generated_ids, skip_special_tokens=True,
+                clean_up_tokenization_spaces=False,
+            )[0].strip()
+
+            elapsed_ms = round((_t.time() - t0) * 1000)
+            print(f"  🧠 Qwen2.5-VL: {elapsed_ms}ms | out={raw[:80]}")
+
+            # Extract JSON (safety net if model outputs any preamble)
+            bs = raw.find('{')
+            be = raw.rfind('}')
+            if bs >= 0 and be > bs:
+                raw = raw[bs:be + 1]
+
+            result = json.loads(_clean_json_string(raw))
+            return {
+                "description":   str(result.get("description", "")),
+                "is_fighting":   bool(result.get("is_fighting", False)),
+                "is_stealing":   bool(result.get("is_stealing", False)),
+                "is_erratic":    bool(result.get("is_erratic",  False)),
+                "_inference_ms": elapsed_ms,
+            }
+
+        except Exception as e:
+            elapsed_ms = round((_t.time() - t0) * 1000)
+            print(f"  ⚠️  Qwen inference error ({type(e).__name__}): {e}")
+            return {**_FAIL, "_inference_ms": elapsed_ms}
+
+    def _vlm_caption_gemini(self, keyframes: List) -> Dict:
+        """
+        Gemini 2.5 Pro Vision API — high-quality forensic caption.
+        Called from _vlm_caption() in a background thread while Qwen runs on GPU.
         Returns parsed JSON dict with 'description' and boolean flags.
-        Gemini has no safety filters for forensic/surveillance use-cases —
-        it will accurately describe violence, theft, and other incidents.
         """
         import io, json
         from google import genai
@@ -689,8 +894,10 @@ class FeatureExtractor:
             "  - 'picks up headphones from table' NOT 'interacts with items'\n"
             "  - 'officer punches prone detainee' NOT 'officer applies force'\n"
             "  - If any object is missing in the last frame that was present in the first, state it was taken\n\n"
-            "Set is_stealing=true if any object is removed from a surface by the individual.\n"
-            "Set is_fighting=true if any person physically strikes or assaults another.\n\n"
+            "Set is_stealing=true ONLY IF an object is removed from a table, shelf, counter, or display surface.\n"
+            "  Do NOT set is_stealing=true for: picking something up from the floor, person falling,\n"
+            "  someone helping another person up, or any action not involving a retail/display surface.\n"
+            "Set is_fighting=true if any person physically strikes, punches, kicks, or assaults another.\n\n"
             'Output exactly: {"description": "...", "is_fighting": true_or_false, "is_stealing": true_or_false, "is_erratic": true_or_false}'
         )
 

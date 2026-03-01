@@ -21,6 +21,71 @@ def _strip_private(event: dict) -> dict:
     return {k: v for k, v in event.items() if not k.startswith("_")}
 
 
+_THREAT_LABELS = {
+    "physical_altercation", "assault_detected", "fighting_detected",
+    "theft_detected",       "shoplifting_detected",
+    "vandalism",            "weapon_detected",   "trespassing",
+}
+_LABEL_TO_INTENT = {
+    "physical_altercation":  "assault/fighting",
+    "assault_detected":      "assault/fighting",
+    "fighting_detected":     "assault/fighting",
+    "theft_detected":        "theft",
+    "shoplifting_detected":  "shoplifting",
+    "vandalism":             "vandalism",
+    "weapon_detected":       "assault/fighting",
+    "trespassing":           "trespassing",
+}
+
+def _validate_synthesis(synthesis: dict, events: list) -> dict:
+    """
+    Safety net: prevent Gemini synthesis from contradicting hard CV signals.
+
+    Case 1 — Synthesis says normal_activity but CV labels say threat:
+      If ≥30% of clips have a threat label, override intent + risk.
+
+    Case 2 — Synthesis risk is 'low' but many alerts fired:
+      If ≥50% of clips triggered alerts, bump risk to at least 'medium'.
+    """
+    if not events:
+        return synthesis
+
+    from collections import Counter
+
+    threat_labels_found = [
+        e.get("event", {}).get("label", "")
+        for e in events
+        if e.get("event", {}).get("label", "") in _THREAT_LABELS
+    ]
+    alert_count = sum(
+        1 for e in events
+        if e.get("alert", {}).get("stage", "none") != "none"
+    )
+
+    intent   = synthesis.get("intent", [])
+    risk     = synthesis.get("risk_level", "low")
+    n        = len(events)
+
+    # Case 1: threat labels present but synthesis says normal
+    threat_ratio = len(threat_labels_found) / n
+    if threat_ratio >= 0.3 and (not intent or intent == ["normal_activity"] or "normal_activity" in intent):
+        top_label   = Counter(threat_labels_found).most_common(1)[0][0]
+        new_intent  = _LABEL_TO_INTENT.get(top_label, "suspicious_behavior")
+        synthesis["intent"] = [new_intent, "suspicious_behavior"]
+        synthesis["risk_level"] = "high" if threat_ratio >= 0.5 else "medium"
+        print(f"  ⚠️  Synthesis override: intent corrected to '{new_intent}' "
+              f"({len(threat_labels_found)}/{n} clips had threat CV labels)")
+
+    # Case 2: many alerts but risk is low
+    alert_ratio = alert_count / n
+    if alert_ratio >= 0.5 and synthesis.get("risk_level", "low") == "low":
+        synthesis["risk_level"] = "medium"
+        print(f"  ⚠️  Synthesis override: risk bumped low→medium "
+              f"({alert_count}/{n} clips had alerts)")
+
+    return synthesis
+
+
 def ingest_results(events_json_path: str, delete_json: bool = False) -> None:
     from services.db import init_db, insert_video, insert_events, save_video_summary
 
@@ -82,6 +147,7 @@ def ingest_results(events_json_path: str, delete_json: bool = False) -> None:
         from services.gemini_synthesis import synthesize_video
         print("  Gemini: synthesizing video summary...")
         synthesis = synthesize_video(events, video_name)
+        synthesis = _validate_synthesis(synthesis, events)   # safety net — CV labels override synthesis
         save_video_summary(video_id, synthesis)
         print(f"  Gemini: summary saved (intent={synthesis.get('intent', [])}, risk={synthesis.get('risk_level', '?')})")
     except Exception as e:

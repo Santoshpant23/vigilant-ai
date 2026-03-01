@@ -160,35 +160,59 @@ def synthesize_video(events: List[Dict], video_name: str) -> Dict[str, Any]:
     # Build a concise context from all events
     clips_context = []
     for e in events:
-        clip_id = e.get("clip_id", "?")
-        start = e.get("start", 0)
-        end = e.get("end", 0)
-        caption = e.get("caption", "")
-        label = e.get("event", {}).get("label", "") if isinstance(e.get("event"), dict) else ""
-        people = e.get("detections", {}).get("people_count", 0) if isinstance(e.get("detections"), dict) else 0
+        start      = e.get("start", 0)
+        end        = e.get("end", 0)
+        caption    = e.get("caption", "")
+        label      = e.get("event", {}).get("label", "") if isinstance(e.get("event"), dict) else ""
+        conf       = e.get("event", {}).get("confidence", 0.0) if isinstance(e.get("event"), dict) else 0.0
+        people     = e.get("detections", {}).get("people_count", 0) if isinstance(e.get("detections"), dict) else 0
         alert_stage = e.get("alert", {}).get("stage", "none") if isinstance(e.get("alert"), dict) else "none"
         alert_score = e.get("alert", {}).get("score", 0) if isinstance(e.get("alert"), dict) else 0
 
-        # Replace failed Gemini Vision captions with a label-based fallback
+        # VLM boolean flags (from Gemini Vision / Qwen per-clip analysis)
+        vlm = e.get("evidence", {}).get("vlm_flags", {}) if isinstance(e.get("evidence"), dict) else {}
+        flag_parts = []
+        if vlm.get("fighting"): flag_parts.append("IS_FIGHTING")
+        if vlm.get("stealing"): flag_parts.append("IS_STEALING")
+        if vlm.get("erratic"):  flag_parts.append("IS_ERRATIC")
+        flags_str = " | " + " | ".join(flag_parts) if flag_parts else ""
+
+        # All ranked hypotheses (top 3)
+        hyps = e.get("hypotheses", [])[:3]
+        hyp_str = ", ".join(f"{h['label']}({h['confidence']:.2f})" for h in hyps) if hyps else "none"
+
+        # Replace failed captions with label-based fallback
         if caption.strip().lower() in _API_ERROR_CAPTIONS:
-            caption = f"[visual details unavailable — label={label}, people={people}]"
+            caption = f"[visual details unavailable — infer from CV label={label}]"
+
+        # Alert prefix makes severity immediately visible
+        prefix = f"🚨 ALERT-{alert_stage}" if alert_stage != "none" else "  no-alert"
 
         clips_context.append(
-            f"[{_fmt_time(start)}–{_fmt_time(end)}] "
-            f"label={label} people={people} alert={alert_stage}({alert_score:.2f})\n"
+            f"[{_fmt_time(start)}–{_fmt_time(end)}] {prefix} | "
+            f"CV_LABEL={label.upper()} conf={conf:.2f} | people={people}{flags_str}\n"
+            f"  All hypotheses: {hyp_str}\n"
             f"  Caption: {caption}"
         )
 
     clips_text = "\n\n".join(clips_context)
 
-    prompt = f"""You are an expert video surveillance analyst. Analyze these chronological clips from security camera footage (file: {video_name}) and provide a comprehensive assessment.
+    prompt = f"""You are an expert video surveillance analyst writing an official security incident report for "{video_name}".
+
+CRITICAL CONTEXT — HOW TO READ THIS DATA:
+• CV_LABEL = output of computer vision (YOLO object detection + motion tracking). This is AUTHORITATIVE.
+• Captions = natural language descriptions that may be incomplete. Fast actions (punches, grabs) often last
+  only 1-2 frames and may not appear clearly in a caption even when the CV system detected them.
+• RULE: TRUST CV_LABEL over captions. Captions add detail; they do not override CV detections.
+• If CV_LABEL says "physical_altercation" → an altercation occurred. Do not contradict this.
+• If CV_LABEL says "theft_detected" → a theft occurred. Do not contradict this.
 
 CLIPS:
 {clips_text}
 
 Respond in this exact JSON format (no markdown, no code fences, just raw JSON):
 {{
-  "summary": "A detailed 2-3 paragraph narrative of what happened in this video, written like a security report. Be specific about actions, movements, and interactions between people. If the behavior suggests criminal activity (theft, assault, trespassing, etc.), clearly state that.",
+  "summary": "A detailed 2-3 paragraph incident report. Lead with what the CV system detected (the labels), then add context from captions. If labels indicate assault, the report must describe an assault — captions may have missed the fast action.",
   "intent": ["primary_activity", "secondary_activity"],
   "key_moments": [
     {{"time": "M:SS", "description": "What happened at this moment"}}
@@ -197,17 +221,16 @@ Respond in this exact JSON format (no markdown, no code fences, just raw JSON):
   "tags": ["searchable", "tags", "for", "this", "video"]
 }}
 
-CLASSIFICATION GUIDE for "intent":
-- shoplifting: concealing merchandise, leaving without paying, distraction techniques
-- theft: taking property that belongs to others
-- assault/fighting: physical altercation, hitting, punching
-- trespassing: unauthorized entry to restricted areas
-- loitering: prolonged aimless presence
-- vandalism: property damage
-- normal_activity: regular behavior, shopping, browsing
-- suspicious_behavior: unusual patterns that warrant attention
+CLASSIFICATION RULES for "intent":
+Violence rule: If ANY clip has CV_LABEL containing "altercation", "assault", or "fighting" → include "assault/fighting". Violence happens in one clip and is real.
+Theft rule: Only include "theft" or "shoplifting" if EITHER (a) ≥2 separate clips have a theft label, OR (b) a single clip has conf≥0.75 AND the caption explicitly mentions concealing, pocketing, or removing an item from a shelf/surface (not from the floor). One ambiguous "picked something up" clip is NOT theft.
+Normal activity: Use ONLY if ALL clips have no alerts and no threat labels whatsoever.
+Suspicious: Use if alerts exist but evidence is mixed or ambiguous.
 
-Be accurate and specific. Do not hallucinate events that weren't described in the clips."""
+RISK LEVEL RULES:
+- "high" if any alert stage A, B, or C is present
+- "medium" if any alerts are present
+- "low" only if literally zero alerts fired across all clips"""
 
     raw = _call_gemini(prompt)
     if not raw:
