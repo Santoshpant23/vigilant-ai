@@ -530,6 +530,23 @@ def memory_query(req: MemoryQueryRequest):
     return query_intelligence(query=req.query, video_id=req.video_id)
 
 
+@app.get("/api/memory/debug")
+def memory_debug():
+    """Check Supermemory connectivity and what data is stored."""
+    from services.supermemory_client import debug_supermemory
+    return debug_supermemory()
+
+
+@app.post("/api/memory/reindex")
+def memory_reindex():
+    """
+    Re-push all processed videos from SQLite into Supermemory.
+    Use this after processing new videos or if Supermemory was empty.
+    """
+    from services.supermemory_client import reindex_all_videos
+    return reindex_all_videos()
+
+
 # ─── Benchmarks ───────────────────────────────────────────────────────────────
 
 @app.get("/api/benchmarks/modal")

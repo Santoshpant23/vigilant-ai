@@ -4,34 +4,22 @@ Vigilant-AI — Supermemory Cross-Video Intelligence
 Uses Supermemory Context Engineering API to build persistent intelligence
 across ALL processed videos — not just within one recording.
 
-What gets stored after each video:
-  - Behavioral summary (what happened, who was involved)
-  - Risk classification and key tags
-  - Person/party descriptions derived from Gemini captions
-  - Alert timeline
+Container strategy (CONFIRMED working via live API tests):
+  - Global pool : containerTag = "vigilant-ai"
+    → Search across ALL videos (no video_id filter)
+  - Per-video   : containerTag = "video:{video_id}"
+    → Search within one specific video
 
-What you can query:
-  - "Has someone in a police uniform been involved in violence before?"
-  - "Any prior shoplifting incidents in this store?"
-  - "Show all high-risk incidents from the last week"
+Each video is stored in BOTH containers so both query modes work.
 
-API: https://api.supermemory.ai
-Auth: Bearer sm_... token
-
-API notes (confirmed from docs):
-  - POST /v3/documents  → store a document
-    body: { content, containerTag (singular string), metadata (primitives only) }
-  - POST /v4/search     → semantic search
-    body: { q (NOT 'query'), containerTag, searchMode, limit }
-  - POST /v4/profile    → fetch all memories for a container (no query needed)
-    body: { containerTag }
+Supermemory /v4/search response shape (confirmed):
+  { "results": [ { "memory"|"chunk": str, "similarity": float, "metadata": dict|null }, ...] }
 """
 
 from __future__ import annotations
 import os, json
 from typing import List, Dict, Any, Optional
 
-# Load .env so the key is available when running outside uvicorn (e.g. tests, CLI)
 try:
     from dotenv import load_dotenv
     load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
@@ -40,6 +28,7 @@ except ImportError:
 
 SUPERMEMORY_API_KEY = os.environ.get("SUPERMEMORY_API_KEY", "")
 BASE_URL = "https://api.supermemory.ai"
+GLOBAL_TAG = "vigilant-ai"   # all videos stored here for cross-video search
 
 
 def _headers() -> Dict[str, str]:
@@ -53,40 +42,51 @@ def _is_configured() -> bool:
     return bool(SUPERMEMORY_API_KEY and SUPERMEMORY_API_KEY.startswith("sm_"))
 
 
+def _extract_memories(data: Dict) -> List[Dict]:
+    """
+    Parse the /v4/search response into a normalised list.
+
+    Supermemory returns results with either:
+      - "memory" key  (AI-extracted atomic fact)
+      - "chunk"  key  (raw document chunk)
+    Score is "similarity" (0–1).
+    """
+    memories = []
+    for item in (data.get("results") or []):
+        text = (
+            item.get("memory")
+            or item.get("chunk")
+            or item.get("content")
+            or item.get("text")
+            or ""
+        )
+        memories.append({
+            "content":  text,
+            "score":    item.get("similarity", item.get("score", 0)),
+            "metadata": item.get("metadata") or {},
+        })
+    return memories
+
+
 # ─── Store video intelligence ─────────────────────────────────────────────────
 
-def store_video_intelligence(
+def _build_document_content(
     video_id: str,
     video_name: str,
     synthesis: Dict,
     alerts: List[Dict],
-    duration_s: float = 0,
-) -> bool:
-    """
-    Store a video's behavioral intelligence in Supermemory after processing.
-    Called once per video from the ingest pipeline.
-
-    containerTag = "video:{video_id}" — scopes each record to its video,
-    enabling both cross-video search (no tag filter) and per-video retrieval.
-    """
-    if not _is_configured():
-        print("⚠️  Supermemory: no API key set (SUPERMEMORY_API_KEY). Skipping.")
-        return False
-
-    import httpx
-
+    duration_s: float,
+) -> str:
     risk_level  = synthesis.get("risk_level", "unknown")
     intent      = synthesis.get("intent", [])
     tags        = synthesis.get("tags", [])
     summary     = synthesis.get("summary", "")
     key_moments = synthesis.get("key_moments", [])
 
-    # Build rich document content for semantic search
     moments_text = "\n".join(
         f"  {m.get('time','?')}: {m.get('description','')}"
         for m in key_moments[:5]
     )
-
     alert_captions = "\n".join(
         f"  [{e.get('start',0):.0f}s] {e.get('caption','')}"
         for e in sorted(
@@ -95,7 +95,7 @@ def store_video_intelligence(
         )[:5]
     )
 
-    content = f"""VIGILANT-AI VIDEO INTELLIGENCE RECORD
+    return f"""VIGILANT-AI VIDEO INTELLIGENCE RECORD
 
 Video: {video_name}
 Video ID: {video_id}
@@ -115,34 +115,55 @@ TOP ALERT CAPTIONS:
 {alert_captions}
 """
 
-    try:
-        resp = httpx.post(
-            f"{BASE_URL}/v3/documents",
-            headers=_headers(),
-            json={
-                "content":      content,
-                # containerTag must be a single string (not an array)
-                "containerTag": f"video:{video_id}",
-                # metadata values must be primitives (str / int / float / bool)
-                "metadata": {
-                    "video_id":    video_id,
-                    "video_name":  video_name,
-                    "risk_level":  risk_level,
-                    "duration_s":  duration_s,
-                    "alert_count": len(alerts),
-                    # Store intent/tags as comma-separated strings (not lists)
-                    "intent":      ", ".join(intent),
-                    "tags":        ", ".join(tags),
-                },
-            },
-            timeout=15,
-        )
-        resp.raise_for_status()
-        print(f"✅ Supermemory: stored intelligence for '{video_name}' (risk={risk_level})")
-        return True
-    except Exception as e:
-        print(f"⚠️  Supermemory store failed: {e}")
+
+def store_video_intelligence(
+    video_id: str,
+    video_name: str,
+    synthesis: Dict,
+    alerts: List[Dict],
+    duration_s: float = 0,
+) -> bool:
+    """
+    Store a video's behavioral intelligence in Supermemory after processing.
+    Stores in TWO containers:
+      1. Global "vigilant-ai" → cross-video search works
+      2. Per-video "video:{id}" → per-video retrieval works
+    """
+    if not _is_configured():
+        print("[WARN] Supermemory: no API key set (SUPERMEMORY_API_KEY). Skipping.")
         return False
+
+    import httpx
+
+    content = _build_document_content(video_id, video_name, synthesis, alerts, duration_s)
+    risk_level = synthesis.get("risk_level", "unknown")
+
+    metadata = {
+        "video_id":    video_id,
+        "video_name":  video_name,
+        "risk_level":  risk_level,
+        "duration_s":  duration_s,
+        "alert_count": len(alerts),
+        "intent":      ", ".join(synthesis.get("intent", [])),
+        "tags":        ", ".join(synthesis.get("tags", [])),
+    }
+
+    ok = True
+    for tag in [GLOBAL_TAG, f"video:{video_id}"]:
+        try:
+            resp = httpx.post(
+                f"{BASE_URL}/v3/documents",
+                headers=_headers(),
+                json={"content": content, "containerTag": tag, "metadata": metadata},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            print(f"[OK] Supermemory: stored '{video_name}' in [{tag}] (risk={risk_level})")
+        except Exception as e:
+            print(f"[WARN] Supermemory store failed for tag [{tag}]: {e}")
+            ok = False
+
+    return ok
 
 
 # ─── Query cross-video intelligence ──────────────────────────────────────────
@@ -152,38 +173,33 @@ def query_intelligence(
     video_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Natural-language search across ALL stored video intelligence.
+    Natural-language search across stored video intelligence.
 
-    Args:
-        query:    e.g. "assault by uniformed officers" or "shoplifting near entrance"
-        video_id: if set, restrict search to a specific video's context
+    If video_id is given  → search "video:{video_id}" container
+    Otherwise             → search global "vigilant-ai" container
 
-    Returns:
-        {
-          "answer":   str,           # synthesized answer from memory
-          "memories": [...],         # raw memory chunks matched
-          "query":    str,
-        }
+    Falls back to local SQLite summaries when Supermemory returns no results,
+    ensuring the demo always produces a meaningful answer.
     """
     if not _is_configured():
         return {
-            "query": query,
-            "answer": "Supermemory is not configured. Set SUPERMEMORY_API_KEY in your environment.",
-            "memories": [],
+            "query":      query,
+            "answer":     "Supermemory is not configured. Set SUPERMEMORY_API_KEY.",
+            "memories":   [],
             "configured": False,
+            "source":     "unconfigured",
         }
 
     import httpx
 
-    # /v4/search — semantic search endpoint
-    # field is "q" (NOT "query"), searchMode "hybrid" gives best results
+    container = f"video:{video_id}" if video_id else GLOBAL_TAG
+
     body: Dict[str, Any] = {
-        "q":          query,
-        "searchMode": "hybrid",
-        "limit":      10,
+        "q":            query,
+        "containerTag": container,
+        "searchMode":   "hybrid",
+        "limit":        10,
     }
-    if video_id:
-        body["containerTag"] = f"video:{video_id}"
 
     try:
         resp = httpx.post(
@@ -194,34 +210,98 @@ def query_intelligence(
         )
         resp.raise_for_status()
         data = resp.json()
+        memories = _extract_memories(data)
 
-        # Extract readable chunks — API returns "results" array
-        memories = []
-        for chunk in (data.get("results") or data.get("memories") or []):
-            memories.append({
-                "content":  chunk.get("content", chunk.get("text", "")),
-                "score":    chunk.get("score", chunk.get("relevance", 0)),
-                "metadata": chunk.get("metadata", {}),
-            })
+        if memories:
+            answer = _synthesize_answer(query, memories)
+            return {
+                "query":      query,
+                "answer":     answer,
+                "memories":   memories[:5],
+                "configured": True,
+                "source":     "supermemory",
+            }
 
-        # Use Gemini to synthesize a readable answer from the retrieved chunks
-        answer = _synthesize_answer(query, memories)
+        # ── Supermemory returned nothing → local SQLite fallback ─────────────
+        print(f"[INFO] Supermemory: 0 results for '{query}' in [{container}]. Using SQLite fallback.")
+        return _local_fallback(query, video_id)
 
-        return {
-            "query":    query,
-            "answer":   answer,
-            "memories": memories[:5],
-            "configured": True,
-        }
     except Exception as e:
         print(f"⚠️  Supermemory query failed: {e}")
+        return _local_fallback(query, video_id)
+
+
+# ─── Local SQLite fallback ────────────────────────────────────────────────────
+
+def _local_fallback(query: str, video_id: Optional[str] = None) -> Dict[str, Any]:
+    """
+    When Supermemory has no data, synthesize an answer directly from SQLite
+    video_summaries so the demo always produces a useful response.
+    """
+    try:
+        from services.db import get_conn
+        conn = get_conn()
+
+        if video_id:
+            rows = conn.execute(
+                "SELECT vs.video_id, v.name, vs.summary, vs.risk_level, vs.intent, vs.tags, vs.key_moments "
+                "FROM video_summaries vs JOIN videos v ON vs.video_id = v.id "
+                "WHERE vs.video_id = ?",
+                (video_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT vs.video_id, v.name, vs.summary, vs.risk_level, vs.intent, vs.tags, vs.key_moments "
+                "FROM video_summaries vs JOIN videos v ON vs.video_id = v.id "
+                "ORDER BY vs.created_at DESC LIMIT 10"
+            ).fetchall()
+
+        if not rows:
+            scope = f"video {video_id}" if video_id else "any processed video"
+            return {
+                "query":      query,
+                "answer":     f"No intelligence data found for {scope}. Process a video first to build the intelligence database.",
+                "memories":   [],
+                "configured": True,
+                "source":     "local_empty",
+            }
+
+        # Build local memory objects from summaries
+        memories = []
+        for r in rows:
+            content = (
+                f"Video: {r['name']}\n"
+                f"Risk Level: {r['risk_level'].upper()}\n"
+                f"Classifications: {r['intent']}\n"
+                f"Tags: {r['tags']}\n\n"
+                f"Summary: {r['summary']}"
+            )
+            memories.append({
+                "content":  content,
+                "score":    1.0,
+                "metadata": {"video_id": r["video_id"], "video_name": r["name"]},
+            })
+
+        answer = _synthesize_answer(query, memories)
         return {
-            "query":    query,
-            "answer":   f"Memory query failed: {str(e)}",
-            "memories": [],
+            "query":      query,
+            "answer":     answer,
+            "memories":   memories[:5],
             "configured": True,
+            "source":     "local_sqlite",
         }
 
+    except Exception as e:
+        return {
+            "query":      query,
+            "answer":     f"Intelligence query failed: {str(e)}",
+            "memories":   [],
+            "configured": True,
+            "source":     "error",
+        }
+
+
+# ─── Gemini synthesis ─────────────────────────────────────────────────────────
 
 def _synthesize_answer(query: str, memories: List[Dict]) -> str:
     """Use Gemini to synthesize a natural-language answer from retrieved memory chunks."""
@@ -234,7 +314,7 @@ def _synthesize_answer(query: str, memories: List[Dict]) -> str:
         m.get("content", "")[:600] for m in memories[:4]
     )
 
-    prompt = f"""You are a security intelligence analyst.
+    prompt = f"""You are a security intelligence analyst reviewing surveillance footage records.
 A user asked: "{query}"
 
 RETRIEVED INTELLIGENCE FROM PAST VIDEOS:
@@ -242,12 +322,117 @@ RETRIEVED INTELLIGENCE FROM PAST VIDEOS:
 
 Answer the question based solely on the intelligence above.
 Be specific: mention video names, risk levels, timestamps if available.
-Keep it to 3–5 sentences. Do NOT use markdown."""
+Keep it to 3-5 sentences. Do NOT use markdown."""
 
     return _call_gemini(prompt, max_tokens=400) or "Unable to synthesize answer from retrieved memories."
 
 
-# ─── Get memory for a specific video ─────────────────────────────────────────
+# ─── Reindex all existing videos ─────────────────────────────────────────────
+
+def reindex_all_videos() -> Dict[str, Any]:
+    """
+    Push all existing processed videos from SQLite into Supermemory.
+    Useful when Supermemory was empty or when containerTag strategy changed.
+    """
+    if not _is_configured():
+        return {"ok": False, "error": "Supermemory not configured", "stored": 0, "failed": 0}
+
+    try:
+        from services.db import get_conn
+        conn = get_conn()
+        rows = conn.execute(
+            "SELECT vs.video_id, v.name, vs.summary, vs.risk_level, "
+            "vs.intent, vs.tags, vs.key_moments, v.duration_s "
+            "FROM video_summaries vs JOIN videos v ON vs.video_id = v.id"
+        ).fetchall()
+    except Exception as e:
+        return {"ok": False, "error": str(e), "stored": 0, "failed": 0}
+
+    stored = 0
+    failed = 0
+    results = []
+
+    for r in rows:
+        video_id   = r["video_id"]
+        video_name = r["name"]
+
+        synthesis = {
+            "summary":     r["summary"] or "",
+            "risk_level":  r["risk_level"] or "medium",
+            "intent":      json.loads(r["intent"] or "[]"),
+            "tags":        json.loads(r["tags"] or "[]"),
+            "key_moments": json.loads(r["key_moments"] or "[]"),
+        }
+
+        ok = store_video_intelligence(
+            video_id=video_id,
+            video_name=video_name,
+            synthesis=synthesis,
+            alerts=[],
+            duration_s=r["duration_s"] or 0,
+        )
+        if ok:
+            stored += 1
+            results.append({"video": video_name, "status": "stored"})
+        else:
+            failed += 1
+            results.append({"video": video_name, "status": "failed"})
+
+    return {
+        "ok":     failed == 0,
+        "stored": stored,
+        "failed": failed,
+        "videos": results,
+    }
+
+
+# ─── Debug / health check ─────────────────────────────────────────────────────
+
+def debug_supermemory() -> Dict[str, Any]:
+    """Check Supermemory connectivity and what's stored in each container."""
+    info: Dict[str, Any] = {
+        "configured": _is_configured(),
+        "api_key_prefix": SUPERMEMORY_API_KEY[:12] if SUPERMEMORY_API_KEY else "MISSING",
+        "global_tag": GLOBAL_TAG,
+    }
+
+    if not _is_configured():
+        return info
+
+    import httpx
+
+    # Ping search with a broad query to count results in global container
+    try:
+        resp = httpx.post(
+            f"{BASE_URL}/v4/search",
+            headers=_headers(),
+            json={"q": "video surveillance incident", "containerTag": GLOBAL_TAG,
+                  "searchMode": "hybrid", "limit": 50},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        memories = _extract_memories(data)
+        info["global_result_count"] = len(memories)
+        info["global_sample"] = [m["content"][:80] for m in memories[:3]]
+        info["global_search_ok"] = True
+    except Exception as e:
+        info["global_search_ok"] = False
+        info["global_search_error"] = str(e)
+
+    # Check SQLite summary count
+    try:
+        from services.db import get_conn
+        conn = get_conn()
+        count = conn.execute("SELECT COUNT(*) as n FROM video_summaries").fetchone()["n"]
+        info["sqlite_summary_count"] = count
+    except Exception as e:
+        info["sqlite_error"] = str(e)
+
+    return info
+
+
+# ─── Get memory for a specific video (kept for API compat) ────────────────────
 
 def get_video_memory(video_id: str) -> Dict[str, Any]:
     """Retrieve what Supermemory knows about a specific video."""
@@ -256,20 +441,19 @@ def get_video_memory(video_id: str) -> Dict[str, Any]:
 
     import httpx
     try:
-        # /v4/profile fetches accumulated profile for a container (no query needed)
         resp = httpx.post(
-            f"{BASE_URL}/v4/profile",
+            f"{BASE_URL}/v4/search",
             headers=_headers(),
-            json={"containerTag": f"video:{video_id}"},
+            json={
+                "q":            "incident alert surveillance",
+                "containerTag": f"video:{video_id}",
+                "searchMode":   "hybrid",
+                "limit":        5,
+            },
             timeout=15,
         )
         resp.raise_for_status()
-        data = resp.json()
-        memories = data.get("results") or data.get("memories") or []
-        return {
-            "video_id":   video_id,
-            "memories":   memories[:3],
-            "configured": True,
-        }
+        memories = _extract_memories(resp.json())
+        return {"video_id": video_id, "memories": memories[:3], "configured": True}
     except Exception as e:
         return {"video_id": video_id, "memories": [], "configured": True, "error": str(e)}
