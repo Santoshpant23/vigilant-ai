@@ -56,18 +56,29 @@ def _expand_query(query: str) -> List[str]:
 
 _clip_model = None
 _clip_processor = None
+_clip_unavailable_reason: Optional[str] = None
+_clip_warned_unavailable = False
 
 CLIP_MODEL_ID = "openai/clip-vit-large-patch14"
 CACHE_DIR = Path(__file__).parent.parent / ".clip_cache"
 
 
 def _load_clip():
-    global _clip_model, _clip_processor
+    global _clip_model, _clip_processor, _clip_unavailable_reason
     if _clip_model is not None:
         return
+    if _clip_unavailable_reason:
+        raise RuntimeError(_clip_unavailable_reason)
 
-    import torch
-    from transformers import CLIPModel, CLIPProcessor
+    try:
+        import torch
+        from transformers import CLIPModel, CLIPProcessor
+    except ModuleNotFoundError as e:
+        _clip_unavailable_reason = (
+            f"missing optional dependency '{e.name}' "
+            "(install torch + transformers to enable semantic CLIP search)"
+        )
+        raise RuntimeError(_clip_unavailable_reason) from e
 
     os.makedirs(CACHE_DIR, exist_ok=True)
     os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
@@ -106,6 +117,7 @@ def encode_text(query: str) -> List[float]:
 
 def _search_vectorai(query: str, video_id: Optional[str], top_k: int) -> List[Dict]:
     """CLIP vector KNN search via VectorAI."""
+    global _clip_warned_unavailable
     try:
         query_vector = encode_text(query)
         from services.vectordb import search_by_vector
@@ -114,6 +126,12 @@ def _search_vectorai(query: str, video_id: Optional[str], top_k: int) -> List[Di
             results = [r for r in results if r.get("payload", {}).get("video_source", "").replace(".", "_").replace(" ", "_") == video_id
                        or r.get("video_id") == video_id]
         return results[:top_k]
+    except RuntimeError as e:
+        # Keep chat usable via caption search when local CLIP deps are absent.
+        if not _clip_warned_unavailable:
+            print(f"VectorAI semantic search disabled: {e}")
+            _clip_warned_unavailable = True
+        return []
     except Exception as e:
         print(f"VectorAI search error: {e}")
         return []

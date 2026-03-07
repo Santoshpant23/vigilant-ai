@@ -104,9 +104,39 @@ MODEL_ID = "gemini-2.5-flash"
 # ─── Gemini Client ────────────────────────────────────────────────────────────
 
 def _get_client():
-    """Always create a fresh client so key changes take effect without restart."""
-    from google import genai
-    return genai.Client(api_key=GEMINI_API_KEY)
+    """
+    Build a Gemini client.
+    Supports:
+      - google-genai (preferred): from google import genai
+      - google-generativeai (fallback): import google.generativeai as genai
+    """
+    if not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY is missing")
+
+    try:
+        from google import genai as sdk  # google-genai
+        return ("google-genai", sdk.Client(api_key=GEMINI_API_KEY))
+    except Exception:
+        try:
+            import google.generativeai as legacy  # google-generativeai
+            legacy.configure(api_key=GEMINI_API_KEY)
+            return ("google-generativeai", legacy.GenerativeModel(MODEL_ID))
+        except Exception as e:
+            raise ImportError(
+                "Gemini SDK not available. Install `google-genai` "
+                "(or legacy `google-generativeai`)."
+            ) from e
+
+
+def _call_gemini_once(prompt: str) -> str:
+    mode, client = _get_client()
+    if mode == "google-genai":
+        response = client.models.generate_content(model=MODEL_ID, contents=prompt)
+        return response.text or ""
+
+    # Legacy SDK path (google-generativeai)
+    response = client.generate_content(prompt)
+    return getattr(response, "text", "") or ""
 
 
 def _call_gemini(prompt: str, max_tokens: int = 2048) -> str:
@@ -117,12 +147,7 @@ def _call_gemini(prompt: str, max_tokens: int = 2048) -> str:
 
     for attempt in range(MAX_RETRIES):
         try:
-            client = _get_client()
-            response = client.models.generate_content(
-                model=MODEL_ID,
-                contents=prompt,
-            )
-            return response.text or ""
+            return _call_gemini_once(prompt)
         except Exception as e:
             last_exc = e
             err = str(e)
@@ -393,19 +418,28 @@ async def chat_answer_stream(
     queue: asyncio.Queue = asyncio.Queue()
     loop = asyncio.get_event_loop()
 
+    def _stream_text_chunks(prompt_text: str):
+        mode, client = _get_client()
+        if mode == "google-genai":
+            for chunk in client.models.generate_content_stream(model=MODEL_ID, contents=prompt_text):
+                text = chunk.text or ""
+                if text:
+                    yield text
+            return
+
+        # Legacy SDK path (google-generativeai)
+        for chunk in client.generate_content(prompt_text, stream=True):
+            text = getattr(chunk, "text", "") or ""
+            if text:
+                yield text
+
     def _run_stream():
         import time, random
         MAX_RETRIES = 3
         for attempt in range(MAX_RETRIES):
             try:
-                client = _get_client()
-                for chunk in client.models.generate_content_stream(
-                    model=MODEL_ID,
-                    contents=prompt,
-                ):
-                    text = chunk.text or ""
-                    if text:
-                        loop.call_soon_threadsafe(queue.put_nowait, text)
+                for text in _stream_text_chunks(prompt):
+                    loop.call_soon_threadsafe(queue.put_nowait, text)
                 break  # stream completed successfully
             except Exception as e:
                 err = str(e)
