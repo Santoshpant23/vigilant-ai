@@ -420,17 +420,19 @@ class FeatureExtractor:
         # Loaded in BF16 — uses ~15.5 GB VRAM. Total with YOLO+CLIP: ~19 GB / 40 GB A100.
         # SDPA attention (PyTorch built-in) — no flash-attn compilation needed.
         self.qwen_model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-            QWEN_LOCAL_DIR,
+            QWEN_MODEL_ID,
             torch_dtype=torch.bfloat16,
             attn_implementation="sdpa",
             device_map="cuda",
+            cache_dir=MODEL_CACHE_DIR,
         )
         # min/max_pixels caps the token budget per image frame.
         # 640*28*28 ≈ 501K pixels → ~640 tokens/image → 8 frames = ~5120 image tokens total.
         self.qwen_processor = AutoProcessor.from_pretrained(
-            QWEN_LOCAL_DIR,
+            QWEN_MODEL_ID,
             min_pixels=256 * 28 * 28,
             max_pixels=640 * 28 * 28,
+            cache_dir=MODEL_CACHE_DIR,
         )
         self.qwen_model.eval()
         print(f"✅ Qwen2.5-VL-7B | 🟢 3 models loaded on {GPU_TYPE}")
