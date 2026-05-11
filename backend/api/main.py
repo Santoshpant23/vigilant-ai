@@ -137,11 +137,79 @@ def startup():
 
 
 # ─── Health ───────────────────────────────────────────────────────────────────
+# Three endpoints:
+#   /api/health        — backwards-compat: short overall status (200)
+#   /api/health/live   — k8s liveness probe (always 200 if process is alive)
+#   /api/health/ready  — k8s readiness probe (200 only if deps reachable; 503 otherwise)
+
+def _check_sqlite() -> Dict[str, Any]:
+    try:
+        from services.db import get_conn
+        with get_conn() as c:
+            c.execute("SELECT 1").fetchone()
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:200]}
+
+
+def _check_vectorai() -> Dict[str, Any]:
+    # Imports are inside so a missing/down cortex doesn't crash import.
+    try:
+        from cortex import CortexClient
+        from services.config import settings as _s
+        with CortexClient(_s.vectordb_host) as client:
+            version, uptime = client.health_check()
+        return {"ok": True, "version": str(version), "uptime_s": round(uptime, 1)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:200]}
+
+
+def _check_gemini() -> Dict[str, Any]:
+    # We don't call the API here (would burn quota on every probe). We just
+    # check the key is present and looks plausible.
+    key = os.environ.get("GEMINI_API_KEY", "")
+    if not key:
+        return {"ok": False, "error": "GEMINI_API_KEY not set"}
+    return {"ok": True, "key_len": len(key)}
+
+
+def _check_supermemory() -> Dict[str, Any]:
+    if settings.supermemory_configured():
+        return {"ok": True, "configured": True}
+    # Not configured isn't fatal — Supermemory has a local SQLite fallback.
+    return {"ok": True, "configured": False, "note": "optional dependency, fallback active"}
+
 
 @app.get("/api/health")
 @limiter.exempt
 def health(request: Request):
-    return {"status": "ok", "service": "sentinel-stream"}
+    """Overall status — backwards-compatible. Always 200."""
+    return {"status": "ok", "service": "sentinel-stream", "version": app.version}
+
+
+@app.get("/api/health/live")
+@limiter.exempt
+def health_live(request: Request):
+    """k8s liveness — only returns failure if the process is truly broken."""
+    return {"status": "ok"}
+
+
+@app.get("/api/health/ready")
+@limiter.exempt
+def health_ready(request: Request):
+    """k8s readiness — returns 503 if any required dep is unreachable.
+    Required: SQLite + Gemini. Optional: VectorAI, Supermemory (degraded mode)."""
+    deps = {
+        "sqlite":      _check_sqlite(),
+        "gemini":      _check_gemini(),
+        "vectorai":    _check_vectorai(),
+        "supermemory": _check_supermemory(),
+    }
+    # Required deps for /ready: sqlite + gemini. The other two have fallbacks.
+    required_ok = deps["sqlite"]["ok"] and deps["gemini"]["ok"]
+    if required_ok:
+        return {"status": "ready", "deps": deps}
+    raise HTTPException(status_code=503, detail={"status": "not_ready", "deps": deps})
 
 
 # ─── Upload Pipeline ─────────────────────────────────────────────────────────
