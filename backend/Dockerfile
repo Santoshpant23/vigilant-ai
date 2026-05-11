@@ -41,6 +41,9 @@ COPY --from=deps /usr/local/bin/ /usr/local/bin/
 
 WORKDIR /app
 
+# Create writable runtime dirs as root, hand them to the non-root user.
+RUN mkdir -p /app/uploads /app/results && chown -R app:app /app
+
 # Source last so deps stage stays cached on code-only changes.
 COPY --chown=app:app api/ ./api/
 COPY --chown=app:app services/ ./services/
@@ -48,9 +51,6 @@ COPY --chown=app:app workers/ ./workers/
 COPY --chown=app:app pyproject.toml requirements.txt ./
 
 USER app
-
-# Pre-create the dirs we expect to be writable at runtime.
-RUN mkdir -p uploads results
 
 EXPOSE 8000
 
