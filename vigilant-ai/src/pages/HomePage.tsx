@@ -3,15 +3,19 @@ import { useNavigate } from 'react-router-dom'
 import {
     Eye, Upload, Video, Shield, Activity, Clock, Loader2,
     ChevronRight, Plus, X, CheckCircle2, AlertCircle, Zap, BarChart3,
-    Brain, Send, Sparkles, Globe, Search
+    Brain, Send, Sparkles, Globe, Search, Trash2
 } from 'lucide-react'
 import { api, type VideoInfo, type MemoryQueryResult } from '../api'
+import { useToast } from '../components/use-toast'
 
 export default function HomePage() {
     const [videos, setVideos] = useState<VideoInfo[]>([])
     const [loading, setLoading] = useState(true)
     const [showUpload, setShowUpload] = useState(false)
+    const [confirmDelete, setConfirmDelete] = useState<VideoInfo | null>(null)
+    const [deleting, setDeleting] = useState(false)
     const navigate = useNavigate()
+    const { toast } = useToast()
 
     const loadVideos = useCallback(() => {
         api.listVideos()
@@ -21,6 +25,24 @@ export default function HomePage() {
     }, [])
 
     useEffect(() => { loadVideos() }, [loadVideos])
+
+    const handleDelete = useCallback(async () => {
+        if (!confirmDelete) return
+        setDeleting(true)
+        try {
+            const r = await api.deleteVideo(confirmDelete.id)
+            toast(
+                `Deleted "${confirmDelete.name}" (${r.sqlite.events} events, ${r.vectorai.deleted} vectors)`,
+                'success',
+            )
+            setConfirmDelete(null)
+            loadVideos()
+        } catch (e) {
+            toast(`Failed to delete: ${e instanceof Error ? e.message : 'unknown error'}`, 'error')
+        } finally {
+            setDeleting(false)
+        }
+    }, [confirmDelete, loadVideos, toast])
 
     const totalEvents = videos.reduce((s, v) => s + (v.total_events || 0), 0)
     const totalAlerts = videos.reduce((s, v) => s + (v.total_alerts || 0), 0)
@@ -118,7 +140,13 @@ export default function HomePage() {
                     ) : (
                         <div className="grid gap-2.5">
                             {videos.map((v, i) => (
-                                <VideoCard key={v.id} video={v} index={i} onClick={() => navigate(`/video/${v.id}`)} />
+                                <VideoCard
+                                    key={v.id}
+                                    video={v}
+                                    index={i}
+                                    onClick={() => navigate(`/video/${v.id}`)}
+                                    onDelete={() => setConfirmDelete(v)}
+                                />
                             ))}
                         </div>
                     )}
@@ -129,6 +157,15 @@ export default function HomePage() {
                 <UploadModal
                     onClose={() => setShowUpload(false)}
                     onDone={() => { setShowUpload(false); loadVideos() }}
+                />
+            )}
+
+            {confirmDelete && (
+                <ConfirmDeleteModal
+                    video={confirmDelete}
+                    onCancel={() => setConfirmDelete(null)}
+                    onConfirm={handleDelete}
+                    busy={deleting}
                 />
             )}
 
@@ -319,14 +356,29 @@ function StatCard({ icon: Icon, label, value, accent, pulse }: {
 
 // ─── VideoCard ────────────────────────────────────────────────────────────────
 
-function VideoCard({ video: v, index, onClick }: { video: VideoInfo; index: number; onClick: () => void }) {
+function VideoCard({ video: v, index, onClick, onDelete }: {
+    video: VideoInfo;
+    index: number;
+    onClick: () => void;
+    onDelete: () => void;
+}) {
     const alertLevel = v.total_alerts > 5 ? 'high' : v.total_alerts > 0 ? 'medium' : 'none'
     const borderHover = alertLevel === 'high' ? 'hover:border-red-300' : alertLevel === 'medium' ? 'hover:border-orange-300' : 'hover:border-amber-300'
 
     return (
-        <button
+        // div + role="button" instead of <button> so we can nest a trash icon
+        // button inside without invalid HTML.
+        <div
+            role="button"
+            tabIndex={0}
             onClick={onClick}
-            className={`cursor-pointer group w-full text-left bg-white border border-gray-200 ${borderHover} hover:shadow-md rounded-xl p-4 sm:p-5 transition-all animate-fade-up`}
+            onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onClick()
+                }
+            }}
+            className={`cursor-pointer group w-full text-left bg-white border border-gray-200 ${borderHover} hover:shadow-md rounded-xl p-4 sm:p-5 transition-all animate-fade-up relative`}
             style={{ animationDelay: `${index * 50}ms` }}
         >
             <div className="flex items-center justify-between">
@@ -358,10 +410,88 @@ function VideoCard({ video: v, index, onClick }: { video: VideoInfo; index: numb
                             <Zap className="w-3 h-3" /> {v.gpu}
                         </span>
                     )}
+                    <button
+                        onClick={(e) => { e.stopPropagation(); onDelete() }}
+                        title="Delete video"
+                        aria-label={`Delete ${v.name}`}
+                        // Subtle by default, full color on hover — keeps the card
+                        // visual hierarchy quiet but discoverable.
+                        className="cursor-pointer p-1.5 rounded-md text-gray-300 hover:text-red-600 hover:bg-red-50 transition-colors"
+                    >
+                        <Trash2 className="w-4 h-4" />
+                    </button>
                     <ChevronRight className="w-4 h-4 text-gray-300 group-hover:text-gray-500 group-hover:translate-x-0.5 transition-all" />
                 </div>
             </div>
-        </button>
+        </div>
+    )
+}
+
+
+// ─── ConfirmDeleteModal ─────────────────────────────────────────────────────
+
+function ConfirmDeleteModal({
+    video, onCancel, onConfirm, busy,
+}: {
+    video: VideoInfo;
+    onCancel: () => void;
+    onConfirm: () => void;
+    busy: boolean;
+}) {
+    // Escape to cancel
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !busy) onCancel() }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+    }, [onCancel, busy])
+
+    return (
+        <div
+            className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-up"
+            onClick={busy ? undefined : onCancel}
+        >
+            <div
+                className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-gray-200 p-6"
+                onClick={(e) => e.stopPropagation()}
+            >
+                <div className="flex items-center gap-3 mb-4">
+                    <div className="w-10 h-10 bg-red-50 rounded-lg flex items-center justify-center border border-red-200 shrink-0">
+                        <Trash2 className="w-5 h-5 text-red-600" />
+                    </div>
+                    <div>
+                        <h3 className="text-base font-semibold text-gray-900">Delete this video?</h3>
+                        <p className="text-xs text-gray-500 mt-0.5">This action cannot be undone.</p>
+                    </div>
+                </div>
+                <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 mb-5 text-sm">
+                    <p className="font-medium text-gray-800 truncate">{video.name}</p>
+                    <p className="text-xs text-gray-500 mt-1">
+                        {video.total_events} events · {video.total_alerts} alerts
+                    </p>
+                </div>
+                <p className="text-xs text-gray-500 mb-5">
+                    All events, embeddings, summaries, and chat history for this video will be
+                    permanently removed.
+                </p>
+                <div className="flex gap-2 justify-end">
+                    <button
+                        onClick={onCancel}
+                        disabled={busy}
+                        className="cursor-pointer px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 border border-gray-200 rounded-lg transition-all disabled:opacity-50"
+                    >
+                        Cancel
+                    </button>
+                    <button
+                        onClick={onConfirm}
+                        disabled={busy}
+                        className="cursor-pointer px-4 py-2 text-sm font-medium text-white bg-red-600 hover:bg-red-700 border border-red-700 rounded-lg transition-all disabled:opacity-50 flex items-center gap-2"
+                    >
+                        {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        {busy ? 'Deleting…' : 'Delete'}
+                    </button>
+                </div>
+            </div>
+        </div>
     )
 }
 
@@ -376,6 +506,7 @@ function UploadModal({ onClose, onDone }: { onClose: () => void; onDone: () => v
     const [error, setError] = useState('')
     const [done, setDone] = useState(false)
     const fileRef = useRef<HTMLInputElement>(null)
+    const { toast } = useToast()
 
     const handleFile = (f: File) => {
         setError('')
@@ -401,9 +532,12 @@ function UploadModal({ onClose, onDone }: { onClose: () => void; onDone: () => v
                         status.status === 'error'      ? `Error: ${status.error}` : 'Queued...'
                     )
                     if (status.status === 'done') {
-                        clearInterval(poll); setDone(true); setTimeout(onDone, 1500)
+                        clearInterval(poll); setDone(true)
+                        toast(`Processed "${file.name}" successfully`, 'success')
+                        setTimeout(onDone, 1500)
                     } else if (status.status === 'error') {
                         clearInterval(poll); setError(status.error || 'Processing failed'); setUploading(false)
+                        toast(`Upload failed: ${status.error || 'unknown error'}`, 'error')
                     }
                 } catch { /* keep polling */ }
             }, 2000)

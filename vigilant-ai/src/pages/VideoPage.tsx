@@ -411,28 +411,32 @@ type SimilarState = {
     loading: boolean
     matches: Awaited<ReturnType<typeof api.similarClips>>['matches']
     error: string | null
+    crossVideo: boolean
 }
 
 function SimilarClipsModal({ clipId, onClose }: { clipId: string; onClose: () => void }) {
     // Consolidated state — one setState per fetch avoids cascading renders
     // (react-hooks/set-state-in-effect lint rule).
-    const [state, setState] = useState<SimilarState>({ loading: true, matches: [], error: null })
+    const [state, setState] = useState<SimilarState>({
+        loading: true, matches: [], error: null, crossVideo: true,
+    })
     const navigate = useNavigate()
 
     useEffect(() => {
         let cancelled = false
-        api.similarClips(clipId, 10, true)
+        api.similarClips(clipId, 10, state.crossVideo)
             .then((r) => {
                 if (cancelled) return
-                setState({ loading: false, matches: r.matches || [], error: r.error || null })
+                setState((s) => ({ ...s, loading: false, matches: r.matches || [], error: r.error || null }))
             })
             .catch((e) => {
-                if (!cancelled) setState({ loading: false, matches: [], error: String(e) })
+                if (!cancelled) setState((s) => ({ ...s, loading: false, matches: [], error: String(e) }))
             })
         return () => { cancelled = true }
-    }, [clipId])
+    }, [clipId, state.crossVideo])
 
-    const { loading, matches, error } = state
+    const setCrossVideo = (v: boolean) => setState((s) => ({ ...s, crossVideo: v, loading: true, matches: [] }))
+    const { loading, matches, error, crossVideo } = state
 
     // Close on Escape
     useEffect(() => {
@@ -453,13 +457,28 @@ function SimilarClipsModal({ clipId, onClose }: { clipId: string; onClose: () =>
                 <header className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
                     <div className="flex items-center gap-2">
                         <Globe className="w-4 h-4 text-violet-600" />
-                        <h3 className="text-sm font-semibold text-gray-800">Similar clips across all videos</h3>
+                        <h3 className="text-sm font-semibold text-gray-800">
+                            {crossVideo ? 'Similar clips across all videos' : 'Similar clips in this video'}
+                        </h3>
                     </div>
-                    <button
-                        onClick={onClose}
-                        className="cursor-pointer text-gray-400 hover:text-gray-700 text-xl leading-none px-2"
-                        aria-label="Close"
-                    >×</button>
+                    <div className="flex items-center gap-3">
+                        {/* Inline toggle: cross-video <-> this video only.
+                            Backend supports cross_video=false; we just expose it. */}
+                        <label className="flex items-center gap-1.5 text-[11px] text-gray-500 cursor-pointer select-none">
+                            <input
+                                type="checkbox"
+                                className="accent-violet-600 cursor-pointer"
+                                checked={!crossVideo}
+                                onChange={(e) => setCrossVideo(!e.target.checked)}
+                            />
+                            this video only
+                        </label>
+                        <button
+                            onClick={onClose}
+                            className="cursor-pointer text-gray-400 hover:text-gray-700 text-xl leading-none px-2"
+                            aria-label="Close"
+                        >×</button>
+                    </div>
                 </header>
                 <div className="flex-1 overflow-y-auto p-5 space-y-2">
                     {loading && (

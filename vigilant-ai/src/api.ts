@@ -328,4 +328,13 @@ export const api = {
   // letting the browser do it skips memory pressure on huge exports.
   csvEventsUrl: (videoId: string) => `${API_BASE}/videos/${encodeURIComponent(videoId)}/events.csv`,
   csvAlertsUrl: (videoId: string) => `${API_BASE}/videos/${encodeURIComponent(videoId)}/alerts.csv`,
+
+  // Hard-delete a video and its dependent rows everywhere.
+  deleteVideo: (videoId: string) =>
+    apiFetch<{
+      video_id: string;
+      sqlite: { videos: number; events: number; video_summaries: number; chat_messages: number };
+      vectorai: { deleted: number; attempted: number };
+      supermemory: { ok?: boolean; status_code?: number; error?: string };
+    }>(`/videos/${encodeURIComponent(videoId)}`, { method: 'DELETE' }),
 };
