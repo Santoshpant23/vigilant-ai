@@ -40,6 +40,10 @@ EMBEDDING_DIM   = 768                    # CLIP ViT-L/14
 DISTANCE_METRIC = "COSINE"               # best for CLIP embeddings
 DEFAULT_TOP_K   = 10
 
+# Deadlines for sync gRPC calls so a stuck VectorAI never hangs a request.
+_VECTORAI_SEARCH_TIMEOUT_S = 15.0
+_VECTORAI_UPSERT_TIMEOUT_S = 30.0  # batches can be larger
+
 
 def _host() -> str:
     """VectorAI host:port. Read at call time so tests can override via settings."""
@@ -164,14 +168,17 @@ def ingest_events(events: List[Dict[str, Any]]) -> int:
             payload["video_id"] = payload["video_source"].replace(".", "_").replace(" ", "_").lower()
         payloads.append(payload)
 
+    from services.timeouts import with_deadline
     with CortexClient(_host()) as client:
-        client.batch_upsert(
+        with_deadline(
+            _VECTORAI_UPSERT_TIMEOUT_S,
+            client.batch_upsert,
             COLLECTION_NAME,
-            ids      = ids,
-            vectors  = vectors,
-            payloads = payloads,
+            ids=ids,
+            vectors=vectors,
+            payloads=payloads,
         )
-        client.flush(COLLECTION_NAME)
+        with_deadline(_VECTORAI_UPSERT_TIMEOUT_S, client.flush, COLLECTION_NAME)
 
     logger.info(f"✅ Inserted {len(valid)} events into VectorAI (skipped {len(events)-len(valid)} errors)")
     return len(valid)
@@ -194,6 +201,7 @@ def search_by_vector(
     from cortex import CortexClient
     from cortex.filters import Filter, Field
 
+    from services.timeouts import with_deadline
     with CortexClient(_host()) as client:
         # Build optional Filter DSL
         if min_alert_score is not None or event_type is not None:
@@ -203,9 +211,17 @@ def search_by_vector(
             if event_type is not None:
                 # Payload stores the label as 'event_label' (see ingest_events above).
                 f = f.must(Field("event_label").eq(event_type))
-            results = client.search_filtered(COLLECTION_NAME, query_vector, f, top_k=top_k)
+            results = with_deadline(
+                _VECTORAI_SEARCH_TIMEOUT_S,
+                client.search_filtered,
+                COLLECTION_NAME, query_vector, f, top_k=top_k,
+            )
         else:
-            results = client.search(COLLECTION_NAME, query_vector, top_k=top_k)
+            results = with_deadline(
+                _VECTORAI_SEARCH_TIMEOUT_S,
+                client.search,
+                COLLECTION_NAME, query_vector, top_k=top_k,
+            )
 
     return [
         {

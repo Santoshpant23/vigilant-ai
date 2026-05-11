@@ -133,14 +133,27 @@ def _get_client():
             ) from e
 
 
-def _call_gemini_once(prompt: str) -> str:
+# Per-call deadlines. The Gemini SDK is sync and can hang on a stale socket;
+# without this a stuck request would block the FastAPI worker indefinitely.
+_GEMINI_SYNTHESIS_TIMEOUT_S = 60.0  # one synthesis call (we do a few retries)
+_GEMINI_CHAT_TIMEOUT_S      = 30.0  # interactive chat — fail faster
+
+
+def _call_gemini_once(prompt: str, timeout_s: float = _GEMINI_SYNTHESIS_TIMEOUT_S) -> str:
+    from services.timeouts import with_deadline
+
     mode, client = _get_client()
     if mode == "google-genai":
-        response = client.models.generate_content(model=MODEL_ID, contents=prompt)
+        response = with_deadline(
+            timeout_s,
+            client.models.generate_content,
+            model=MODEL_ID,
+            contents=prompt,
+        )
         return response.text or ""
 
     # Legacy SDK path (google-generativeai)
-    response = client.generate_content(prompt)
+    response = with_deadline(timeout_s, client.generate_content, prompt)
     return getattr(response, "text", "") or ""
 
 
