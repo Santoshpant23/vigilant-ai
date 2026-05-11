@@ -143,6 +143,21 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     FOREIGN KEY (video_id) REFERENCES videos(id)
 );
 CREATE INDEX IF NOT EXISTS idx_chat_video ON chat_messages(video_id, created_at);
+
+-- Upload + processing job state. Previously an in-memory OrderedDict that
+-- evaporated on uvicorn restart, losing every in-flight upload. Now
+-- durable. Each row is a single video's most-recent job; we INSERT OR
+-- REPLACE on update so there's exactly one row per video_id.
+CREATE TABLE IF NOT EXISTS jobs (
+    video_id    TEXT PRIMARY KEY,
+    status      TEXT NOT NULL,    -- queued | uploading | processing | analyzing | done | error
+    progress    INTEGER NOT NULL DEFAULT 0,
+    error       TEXT,
+    message     TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, updated_at);
 """
 
 
@@ -557,6 +572,81 @@ def save_chat_message(video_id: str, role: str, content: str, results_json: Opti
             (video_id, role, content, results_json, _utc_now_iso()),
         )
         return cursor.lastrowid
+
+
+# ─── Jobs (durable replacement for the in-memory _jobs dict) ──────────────────
+
+def set_job(
+    video_id: str,
+    status: str,
+    progress: int = 0,
+    error: Optional[str] = None,
+    message: Optional[str] = None,
+) -> None:
+    """Insert or update the job row for video_id. Idempotent."""
+    now = _utc_now_iso()
+    with get_conn() as conn:
+        # Use COALESCE on created_at so the original row's timestamp is preserved
+        # on subsequent updates.
+        conn.execute(
+            """
+            INSERT INTO jobs (video_id, status, progress, error, message, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(video_id) DO UPDATE SET
+                status     = excluded.status,
+                progress   = excluded.progress,
+                error      = excluded.error,
+                message    = excluded.message,
+                updated_at = excluded.updated_at
+            """,
+            (video_id, status, progress, error, message, now, now),
+        )
+
+
+def set_job_progress(video_id: str, progress: int) -> None:
+    """In-place progress bump that preserves status/message/error. No-op if
+    the row doesn't exist (caller hasn't set_job'd yet)."""
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE jobs SET progress = ?, updated_at = ? WHERE video_id = ?",
+            (int(progress), _utc_now_iso(), video_id),
+        )
+
+
+def get_job(video_id: str) -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM jobs WHERE video_id = ?", (video_id,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_jobs(limit: int = 50) -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM jobs ORDER BY updated_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_job(video_id: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM jobs WHERE video_id = ?", (video_id,))
+
+
+def cleanup_old_jobs(max_age_hours: int = 168) -> int:
+    """Best-effort purge of terminal jobs (done/error) older than N hours.
+    Active jobs are never touched, even if old. Default 168h = 7 days.
+    Returns rows deleted."""
+    from datetime import datetime, timedelta, timezone
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat().replace("+00:00", "Z")
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM jobs WHERE status IN ('done', 'error') AND updated_at < ?",
+            (cutoff,),
+        )
+        return cur.rowcount
 
 
 def get_chat_history(video_id: str, limit: int = 50) -> List[Dict]:

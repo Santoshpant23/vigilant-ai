@@ -7,7 +7,7 @@ from typing import Dict
 import pytest
 from fastapi.testclient import TestClient
 
-from api.main import _safe_filename, _set_job, _jobs, app
+from api.main import _safe_filename, _set_job, _set_progress, app
 
 
 # ─── _safe_filename ─────────────────────────────────────────────────────────
@@ -46,32 +46,51 @@ class TestSafeFilename:
 
 # ─── _set_job + eviction ────────────────────────────────────────────────────
 
-class TestJobsDictEviction:
-    def setup_method(self):
-        _jobs.clear()
+class TestPersistentJobs:
+    """Replaces the previous in-memory _jobs eviction tests. Now backed by
+    the `jobs` SQLite table — durable across restarts, no LRU cap."""
 
-    def test_basic_set_and_evict_when_over_cap(self, monkeypatch: pytest.MonkeyPatch):
-        from services.config import settings
-        monkeypatch.setattr(settings, "max_jobs_in_memory", 3)
+    def test_set_and_get_round_trip(self):
+        from services.db import get_job, delete_job
+        _set_job("jobtest_1", {"status": "queued", "progress": 0})
+        row = get_job("jobtest_1")
+        assert row is not None
+        assert row["status"] == "queued"
+        assert row["progress"] == 0
+        delete_job("jobtest_1")
 
-        _set_job("a", {"status": "queued"})
-        _set_job("b", {"status": "queued"})
-        _set_job("c", {"status": "done"})
-        _set_job("d", {"status": "queued"})  # forces eviction
-        # The 'done' entry 'c' should be evicted first
-        assert "c" not in _jobs
-        assert len(_jobs) <= 3
+    def test_update_preserves_created_at(self):
+        """Updating a row should keep created_at fixed but bump updated_at."""
+        from services.db import get_job, delete_job
+        import time as _t
+        _set_job("jobtest_2", {"status": "queued"})
+        first = get_job("jobtest_2")
+        _t.sleep(0.01)
+        _set_job("jobtest_2", {"status": "processing", "progress": 35})
+        second = get_job("jobtest_2")
+        assert second is not None and first is not None
+        assert second["created_at"] == first["created_at"]
+        assert second["updated_at"] >= first["updated_at"]
+        assert second["status"] == "processing"
+        assert second["progress"] == 35
+        delete_job("jobtest_2")
 
-    def test_prefers_terminal_jobs_for_eviction(self, monkeypatch):
-        from services.config import settings
-        monkeypatch.setattr(settings, "max_jobs_in_memory", 2)
+    def test_set_progress_does_not_clobber_status(self):
+        """_set_progress is a partial-update that must NOT erase status."""
+        from services.db import get_job, delete_job
+        _set_job("jobtest_3", {"status": "processing", "progress": 10})
+        _set_progress("jobtest_3", 75)
+        row = get_job("jobtest_3")
+        assert row is not None
+        assert row["status"] == "processing"   # status survives
+        assert row["progress"] == 75
+        delete_job("jobtest_3")
 
-        _set_job("a", {"status": "queued"})       # active
-        _set_job("b", {"status": "error"})        # terminal
-        _set_job("c", {"status": "queued"})       # should evict 'b', not 'a'
-        assert "b" not in _jobs
-        assert "a" in _jobs
-        assert "c" in _jobs
+    def test_set_progress_noop_when_row_missing(self):
+        """No-op (and no exception) if the row hasn't been created yet."""
+        from services.db import get_job
+        _set_progress("never_existed_for_progress", 50)
+        assert get_job("never_existed_for_progress") is None
 
 
 # ─── Health endpoint (TestClient) ───────────────────────────────────────────

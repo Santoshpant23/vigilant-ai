@@ -22,9 +22,6 @@ import time
 import math
 import traceback
 import re
-from collections import OrderedDict
-
-
 from services.logger import get_logger
 
 logger = get_logger(__name__)
@@ -159,25 +156,24 @@ app.add_middleware(RequestObservabilityMiddleware)
 UPLOAD_DIR = settings.upload_dir
 RESULTS_DIR = settings.results_dir
 
-# Bounded LRU-style job store. Without this cap the dict grows forever in
-# long-running deployments (one entry per upload, never freed).
-_jobs: "OrderedDict[str, Dict]" = OrderedDict()
-
 
 def _set_job(video_id: str, payload: Dict) -> None:
-    _jobs[video_id] = payload
-    _jobs.move_to_end(video_id)
-    # Evict oldest terminal jobs first, then oldest of anything if still over.
-    while len(_jobs) > settings.max_jobs_in_memory:
-        for k, v in list(_jobs.items()):
-            if v.get("status") in ("done", "error"):
-                _jobs.pop(k, None)
-                break
-        else:
-            _jobs.popitem(last=False)
-            continue
-        if len(_jobs) <= settings.max_jobs_in_memory:
-            break
+    """Durable job-state write. Backed by the SQLite `jobs` table so progress
+    survives a uvicorn restart (previously an in-memory OrderedDict)."""
+    from services.db import set_job as _db_set
+    _db_set(
+        video_id=video_id,
+        status=payload.get("status", "queued"),
+        progress=int(payload.get("progress", 0) or 0),
+        error=payload.get("error"),
+        message=payload.get("message"),
+    )
+
+
+def _set_progress(video_id: str, progress: int) -> None:
+    """In-place progress bump that preserves status/error/message."""
+    from services.db import set_job_progress as _db_progress
+    _db_progress(video_id, progress)
 
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -326,7 +322,7 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
 
         total_seconds = get_video_duration.remote(video_name)
         logger.info(f"[upload] Duration: {total_seconds:.1f}s")
-        _jobs[video_id]["progress"] = 35
+        _set_progress(video_id, 35)
 
         num_chunks = max(1, math.ceil(total_seconds / 300.0))
         chunk_args = [
@@ -334,14 +330,14 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
             for i in range(num_chunks)
         ]
 
-        _jobs[video_id]["progress"] = 40
+        _set_progress(video_id, 40)
         t_cpu_start = time.time()
         chunked_results = list(chunk_and_score.map(chunk_args, order_outputs=True))
         cpu_time_s = time.time() - t_cpu_start
         all_subclips = [sc for chunk_scs in chunked_results for sc in chunk_scs]
         logger.info(f"[upload] {len(all_subclips)} sub-clips (CPU phase: {cpu_time_s:.1f}s)")
 
-        _jobs[video_id]["progress"] = 60
+        _set_progress(video_id, 60)
 
         if not all_subclips:
             _cleanup(file_path)
@@ -358,7 +354,7 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
         events.sort(key=lambda e: e.get("start", 0) if isinstance(e, dict) else 0)
         logger.info(f"[upload] {len(events)} events (GPU phase: {gpu_time_s:.1f}s)")
 
-        _jobs[video_id]["progress"] = 75
+        _set_progress(video_id, 75)
 
         # Step 3: Save results + ingest (SQLite + VectorAI + Gemini)
         alerts = [e for e in events if e["alert"]["stage"] != "none"]
@@ -436,10 +432,19 @@ async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = Fil
 
 @app.get("/api/upload/status/{video_id}")
 def upload_status(video_id: str):
-    job = _jobs.get(video_id)
+    from services.db import get_job
+    job = get_job(video_id)
     if not job:
         return {"video_id": video_id, "status": "unknown"}
-    return {"video_id": video_id, **job}
+    # Keep the legacy response shape: status, progress, error, message.
+    return {
+        "video_id":   video_id,
+        "status":     job["status"],
+        "progress":   job["progress"],
+        "error":      job["error"],
+        "message":    job["message"],
+        "updated_at": job["updated_at"],
+    }
 
 
 # ─── Videos ───────────────────────────────────────────────────────────────────
@@ -497,8 +502,9 @@ def delete_video(video_id: str):
         logger.warning("Supermemory delete failed for '%s': %s", video_id, exc)
         supermemory_result = {"ok": False, "error": str(exc)[:200]}
 
-    # Drop any in-memory job tracking too.
-    _jobs.pop(video_id, None)
+    # Drop any persisted job tracking too.
+    from services.db import delete_job as _delete_job
+    _delete_job(video_id)
 
     return {
         "video_id":    video_id,
