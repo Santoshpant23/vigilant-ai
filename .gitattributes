@@ -1,0 +1,28 @@
+# Normalize line endings — silences the "LF will be replaced by CRLF on
+# checkout" warning that fires on every commit when Windows + Linux devs
+# work on the same repo.
+* text=auto eol=lf
+
+# Force LF for shell + config files (would break with CRLF in containers).
+*.sh    text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.toml  text eol=lf
+*.json  text eol=lf
+Dockerfile text eol=lf
+
+# Mark binary types so git doesn't try to diff/munge them.
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.webp  binary
+*.ico   binary
+*.pdf   binary
+*.mp4   binary
+*.avi   binary
+*.mov   binary
+*.mkv   binary
+*.db    binary
+*.safetensors binary
+*.whl   binary

@@ -6,6 +6,16 @@ __pycache__/
 dist/
 build/
 
+# Test + lint caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
 # Virtual environment
 .venv/
 

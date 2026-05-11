@@ -1,0 +1,44 @@
+# Pre-commit hooks. Install once with: pre-commit install
+# Then they run automatically on every `git commit` in the repo.
+#
+# Skip a hook for a single commit:  SKIP=ruff git commit -m "..."
+# Run on all files (after install):  pre-commit run --all-files
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+        # Some CI yaml has GitHub-Actions-specific tags ruamel doesn't like;
+        # let those slide.
+        args: [--allow-multiple-documents, --unsafe]
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=2048]   # 2 MB cap; reject accidental large blobs
+      - id: detect-private-key
+      - id: mixed-line-ending
+        args: [--fix=lf]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.9
+    hooks:
+      - id: ruff
+        args: [--fix]
+        files: ^backend/.*\.py$
+      - id: ruff-format
+        files: ^backend/.*\.py$
+
+  - repo: local
+    hooks:
+      - id: no-print-in-backend
+        name: no raw print() in backend/api,services
+        description: All logging should go through services.logger.get_logger().
+          CLI scripts (clear_db, dump, view_results) and workers/inference.py
+          (Modal container) use stdlib logging directly.
+        entry: python -c "import re,sys; bad=[f for f in sys.argv[1:] if re.search(r'^\\s*print\\(', open(f, encoding='utf-8').read(), re.M)]; sys.exit('Found print() in: '+', '.join(bad)) if bad else None"
+        language: system
+        files: ^backend/(api|services)/.*\.py$
+        exclude: ^backend/services/logger\.py$
