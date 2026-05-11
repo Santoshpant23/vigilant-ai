@@ -191,6 +191,14 @@ def _call_gemini(prompt: str, max_tokens: int = 2048) -> str:
 # ─── Video Synthesis ──────────────────────────────────────────────────────────
 
 def synthesize_video(events: List[Dict], video_name: str) -> Dict[str, Any]:
+    from services.tracing import tracer
+    with tracer.start_as_current_span("gemini.synthesize") as span:
+        span.set_attribute("video_name", video_name)
+        span.set_attribute("event_count", len(events))
+        return _synthesize_video_inner(events, video_name)
+
+
+def _synthesize_video_inner(events: List[Dict], video_name: str) -> Dict[str, Any]:
     """
     Takes ALL clip-level events from a video and produces a holistic understanding.
 

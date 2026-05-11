@@ -120,9 +120,12 @@ class MemoryQueryRequest(BaseModel):
 @app.on_event("startup")
 def startup():
     from services.db import init_db
+    from services.tracing import setup_tracing
     init_db()
     UPLOAD_DIR.mkdir(exist_ok=True)
     RESULTS_DIR.mkdir(exist_ok=True)
+    # Tracing is a no-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
+    setup_tracing(app)
 
     # Pre-warm CLIP text encoder in background — eliminates ~30s cold start on first chat
     import threading

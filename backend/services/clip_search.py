@@ -201,28 +201,37 @@ def hybrid_search(
     Results merged and deduplicated.
     """
     from concurrent.futures import ThreadPoolExecutor
+    from services.tracing import tracer
 
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        fut_sem = ex.submit(_search_vectorai, query, video_id, top_k)
-        fut_cap = ex.submit(_search_captions, query, video_id, top_k)
-        semantic_results = fut_sem.result()
-        caption_results  = fut_cap.result()
+    with tracer.start_as_current_span("clip.search.hybrid") as span:
+        span.set_attribute("query.len", len(query))
+        span.set_attribute("video_id", video_id or "")
+        span.set_attribute("top_k", top_k)
 
-    # Merge: semantic first, then caption hits not already present
-    seen_ids: set = set()
-    merged: List[Dict] = []
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fut_sem = ex.submit(_search_vectorai, query, video_id, top_k)
+            fut_cap = ex.submit(_search_captions, query, video_id, top_k)
+            semantic_results = fut_sem.result()
+            caption_results  = fut_cap.result()
 
-    for r in semantic_results:
-        cid = r.get("clip_id", "")
-        if cid and cid not in seen_ids:
-            seen_ids.add(cid)
-            r["search_method"] = "semantic"
-            merged.append(r)
+        # Merge: semantic first, then caption hits not already present
+        seen_ids: set = set()
+        merged: List[Dict] = []
 
-    for r in caption_results:
-        cid = r.get("clip_id", "")
-        if cid and cid not in seen_ids:
-            seen_ids.add(cid)
-            merged.append(r)
+        for r in semantic_results:
+            cid = r.get("clip_id", "")
+            if cid and cid not in seen_ids:
+                seen_ids.add(cid)
+                r["search_method"] = "semantic"
+                merged.append(r)
 
-    return merged[:top_k]
+        for r in caption_results:
+            cid = r.get("clip_id", "")
+            if cid and cid not in seen_ids:
+                seen_ids.add(cid)
+                merged.append(r)
+
+        span.set_attribute("results.semantic_count", len(semantic_results))
+        span.set_attribute("results.caption_count", len(caption_results))
+        span.set_attribute("results.merged_count", len(merged[:top_k]))
+        return merged[:top_k]
