@@ -1,0 +1,51 @@
+# ─── Local-dev cruft ────────────────────────────────────────────────────────
+.venv/
+venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ─── Model + data caches (HUGE, never want in image) ────────────────────────
+.clip_cache/
+vectordb_data/
+uploads/
+results/
+
+# ─── Test fixtures we don't ship ────────────────────────────────────────────
+tests/
+test*.mp4
+*.mp4
+
+# ─── Secrets ────────────────────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+
+# ─── Local SQLite ───────────────────────────────────────────────────────────
+*.db
+*.db-shm
+*.db-wal
+
+# ─── Misc local outputs ─────────────────────────────────────────────────────
+output*.txt
+*_events.json
+temp_events*.json
+santosh_events.json
+docker-compose.yml
+
+# ─── VCS ────────────────────────────────────────────────────────────────────
+.git/
+.gitignore
+.github/
+
+# ─── Editor ─────────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
