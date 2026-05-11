@@ -301,7 +301,7 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
                 "video": video_name,
                 "duration_s": total_seconds,
                 "total_alerts": len(alerts),
-                "gpu": "A100",
+                "gpu": settings.modal_gpu_type,
                 "chunks": num_chunks,
                 "subclips": len(all_subclips),
                 "cpu_time_s": round(cpu_time_s, 1),
@@ -700,7 +700,7 @@ def modal_benchmark():
     speedup = round(serial_estimate_s / total_gpu_s, 1) if total_gpu_s > 0 else 0.0
 
     return {
-        "gpu_type":                "A100",
+        "gpu_type":                settings.modal_gpu_type,
         "max_containers":          50,
         "peak_parallelism":        50,
         "total_videos_processed":  len(videos),

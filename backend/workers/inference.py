@@ -51,7 +51,13 @@ logger = logging.getLogger(__name__)
 
 
 # ─── Config (plain Python literals — no deps) ──────────────────────────────────
-GPU_TYPE          = "A100"
+# GPU_TYPE: Modal GPU class.
+#   L4   (24 GB, cheapest @24GB)  ← default for dev — fits our ~19 GB load
+#   A10G (24 GB, slightly faster)
+#   A100 (40 GB, fast but expensive)
+#   A100-80GB (huge — only for batch jobs)
+# Overridable via env so prod can opt up to A10G/A100 without code change.
+GPU_TYPE          = os.environ.get("MODAL_GPU_TYPE", "L4")
 CHUNK_DURATION    = 300.0          # 5-minute segments for parallel CPU processing
 SUBCLIP_DURATION  = 10.0           # each active window sliced into N×10s sub-clips
 SUBCLIP_OVERLAP   = 2.0            # 2s overlap between consecutive sub-clips

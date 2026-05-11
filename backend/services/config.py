@@ -62,6 +62,12 @@ class Settings(BaseSettings):
     alert_b_threshold: float = Field(default=0.45, ge=0, le=1)
     alert_c_threshold: float = Field(default=0.70, ge=0, le=1)
 
+    # ─── Modal GPU ───────────────────────────────────────────────────────────
+    modal_gpu_type: str = Field(
+        default="L4",
+        description="Modal GPU class. L4 (24GB, cheapest), A10G, A100, A100-80GB.",
+    )
+
     # ─── CORS + auth ─────────────────────────────────────────────────────────
     cors_allow_origins: str = Field(
         default="*",
