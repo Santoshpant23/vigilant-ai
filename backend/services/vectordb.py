@@ -21,11 +21,11 @@ from __future__ import annotations
 import zlib
 from typing import List, Dict, Any, Optional
 
-
-
+from services.config import settings
 from services.logger import get_logger
 
 logger = get_logger(__name__)
+
 
 def _stable_vec_id(clip_id: str) -> int:
     # CRC32 is deterministic across processes (unlike Python's randomized hash()),
@@ -33,18 +33,23 @@ def _stable_vec_id(clip_id: str) -> int:
     # search_similar_to_event can look up vectors stored in a previous run.
     return zlib.crc32(clip_id.encode("utf-8")) & 0x7FFFFFFF
 
+
 # ─── Config ───────────────────────────────────────────────────────────────────
-VECTORDB_HOST     = "localhost:50051"
-COLLECTION_NAME   = "vigilant_events"
-EMBEDDING_DIM     = 768                    # CLIP ViT-L/14
-DISTANCE_METRIC   = "COSINE"               # best for CLIP embeddings
-DEFAULT_TOP_K     = 10
+COLLECTION_NAME = "vigilant_events"
+EMBEDDING_DIM   = 768                    # CLIP ViT-L/14
+DISTANCE_METRIC = "COSINE"               # best for CLIP embeddings
+DEFAULT_TOP_K   = 10
+
+
+def _host() -> str:
+    """VectorAI host:port. Read at call time so tests can override via settings."""
+    return settings.vectordb_host
 
 
 def _get_client():
     """Return a connected CortexClient. Import inside fn so it's not a local dep."""
     from cortex import CortexClient, DistanceMetric
-    return CortexClient(VECTORDB_HOST), DistanceMetric
+    return CortexClient(_host()), DistanceMetric
 
 
 # ─── Collection Setup ─────────────────────────────────────────────────────────
@@ -56,7 +61,7 @@ def ensure_collection() -> None:
     """
     from cortex import CortexClient, DistanceMetric
 
-    with CortexClient(VECTORDB_HOST) as client:
+    with CortexClient(_host()) as client:
         version, uptime = client.health_check()
         logger.info(f"✅ Actian VectorAI connected | version={version} uptime={uptime:.0f}s")
 
@@ -159,7 +164,7 @@ def ingest_events(events: List[Dict[str, Any]]) -> int:
             payload["video_id"] = payload["video_source"].replace(".", "_").replace(" ", "_").lower()
         payloads.append(payload)
 
-    with CortexClient(VECTORDB_HOST) as client:
+    with CortexClient(_host()) as client:
         client.batch_upsert(
             COLLECTION_NAME,
             ids      = ids,
@@ -189,7 +194,7 @@ def search_by_vector(
     from cortex import CortexClient
     from cortex.filters import Filter, Field
 
-    with CortexClient(VECTORDB_HOST) as client:
+    with CortexClient(_host()) as client:
         # Build optional Filter DSL
         if min_alert_score is not None or event_type is not None:
             f = Filter()
@@ -229,7 +234,7 @@ def search_similar_to_event(
     from cortex import CortexClient
 
     vec_id = _stable_vec_id(clip_id)
-    with CortexClient(VECTORDB_HOST) as client:
+    with CortexClient(_host()) as client:
         record = client.get(COLLECTION_NAME, vec_id)
         if record is None:
             return []
@@ -253,7 +258,7 @@ def search_similar_to_event(
 def collection_stats() -> Dict[str, Any]:
     """Return basic stats about the vigilant_events collection."""
     from cortex import CortexClient
-    with CortexClient(VECTORDB_HOST) as client:
+    with CortexClient(_host()) as client:
         stats = client.get_stats(COLLECTION_NAME)
         count = client.count(COLLECTION_NAME)
         return {"collection": COLLECTION_NAME, "count": count, "stats": str(stats)}

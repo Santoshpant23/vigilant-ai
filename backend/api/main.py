@@ -37,6 +37,8 @@ from fastapi.responses import StreamingResponse, Response
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional, AsyncIterator
 
+from services.config import settings
+
 
 # ─── App Setup ────────────────────────────────────────────────────────────────
 
@@ -48,19 +50,17 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins_list(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-MAX_UPLOAD_MB = 5120
-UPLOAD_DIR = Path(__file__).parent.parent / "uploads"
-RESULTS_DIR = Path(__file__).parent.parent / "results"
+UPLOAD_DIR = settings.upload_dir
+RESULTS_DIR = settings.results_dir
 
 # Bounded LRU-style job store. Without this cap the dict grows forever in
 # long-running deployments (one entry per upload, never freed).
-_MAX_JOBS = 200
 _jobs: "OrderedDict[str, Dict]" = OrderedDict()
 
 
@@ -68,7 +68,7 @@ def _set_job(video_id: str, payload: Dict) -> None:
     _jobs[video_id] = payload
     _jobs.move_to_end(video_id)
     # Evict oldest terminal jobs first, then oldest of anything if still over.
-    while len(_jobs) > _MAX_JOBS:
+    while len(_jobs) > settings.max_jobs_in_memory:
         for k, v in list(_jobs.items()):
             if v.get("status") in ("done", "error"):
                 _jobs.pop(k, None)
@@ -76,7 +76,7 @@ def _set_job(video_id: str, payload: Dict) -> None:
         else:
             _jobs.popitem(last=False)
             continue
-        if len(_jobs) <= _MAX_JOBS:
+        if len(_jobs) <= settings.max_jobs_in_memory:
             break
 
 
@@ -242,7 +242,7 @@ async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = Fil
     video_id = video_name.replace(".", "_").replace(" ", "_").lower()
     file_path = str(UPLOAD_DIR / video_name)
 
-    # Stream to disk in chunks — supports files up to MAX_UPLOAD_MB without OOM
+    # Stream to disk in chunks — supports files up to settings.max_upload_mb without OOM
     chunk_size = 4 * 1024 * 1024  # 4 MB chunks
     total_bytes = 0
     with open(file_path, "wb") as f:
@@ -252,10 +252,10 @@ async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = Fil
                 break
             total_bytes += len(chunk)
             size_mb = total_bytes / (1024 * 1024)
-            if size_mb > MAX_UPLOAD_MB:
+            if size_mb > settings.max_upload_mb:
                 f.close()
                 _cleanup(file_path)
-                raise HTTPException(413, f"File too large (max {MAX_UPLOAD_MB}MB)")
+                raise HTTPException(413, f"File too large (max {settings.max_upload_mb}MB)")
             f.write(chunk)
 
     size_mb = total_bytes / (1024 * 1024)

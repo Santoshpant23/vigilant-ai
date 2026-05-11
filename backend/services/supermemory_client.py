@@ -20,31 +20,27 @@ from __future__ import annotations
 import os, json
 from typing import List, Dict, Any, Optional
 
-
+from services.config import settings
 from services.logger import get_logger
 
 logger = get_logger(__name__)
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
-except ImportError:
-    pass
-
-SUPERMEMORY_API_KEY = os.environ.get("SUPERMEMORY_API_KEY", "")
-BASE_URL = "https://api.supermemory.ai"
 GLOBAL_TAG = "vigilant-ai"   # all videos stored here for cross-video search
 
 
 def _headers() -> Dict[str, str]:
     return {
-        "Authorization": f"Bearer {SUPERMEMORY_API_KEY}",
+        "Authorization": f"Bearer {settings.supermemory_api_key}",
         "Content-Type": "application/json",
     }
 
 
+def _base_url() -> str:
+    return settings.supermemory_base_url
+
+
 def _is_configured() -> bool:
-    return bool(SUPERMEMORY_API_KEY and SUPERMEMORY_API_KEY.startswith("sm_"))
+    return settings.supermemory_configured()
 
 
 def _extract_memories(data: Dict) -> List[Dict]:
@@ -157,7 +153,7 @@ def store_video_intelligence(
     for tag in [GLOBAL_TAG, f"video:{video_id}"]:
         try:
             resp = httpx.post(
-                f"{BASE_URL}/v3/documents",
+                f"{_base_url()}/v3/documents",
                 headers=_headers(),
                 json={"content": content, "containerTag": tag, "metadata": metadata},
                 timeout=15,
@@ -208,7 +204,7 @@ def query_intelligence(
 
     try:
         resp = httpx.post(
-            f"{BASE_URL}/v4/search",
+            f"{_base_url()}/v4/search",
             headers=_headers(),
             json=body,
             timeout=20,
@@ -397,7 +393,7 @@ def debug_supermemory() -> Dict[str, Any]:
     """Check Supermemory connectivity and what's stored in each container."""
     info: Dict[str, Any] = {
         "configured": _is_configured(),
-        "api_key_prefix": SUPERMEMORY_API_KEY[:12] if SUPERMEMORY_API_KEY else "MISSING",
+        "api_key_prefix": settings.supermemory_api_key[:12] if settings.supermemory_api_key else "MISSING",
         "global_tag": GLOBAL_TAG,
     }
 
@@ -409,7 +405,7 @@ def debug_supermemory() -> Dict[str, Any]:
     # Ping search with a broad query to count results in global container
     try:
         resp = httpx.post(
-            f"{BASE_URL}/v4/search",
+            f"{_base_url()}/v4/search",
             headers=_headers(),
             json={"q": "video surveillance incident", "containerTag": GLOBAL_TAG,
                   "searchMode": "hybrid", "limit": 50},
@@ -447,7 +443,7 @@ def get_video_memory(video_id: str) -> Dict[str, Any]:
     import httpx
     try:
         resp = httpx.post(
-            f"{BASE_URL}/v4/search",
+            f"{_base_url()}/v4/search",
             headers=_headers(),
             json={
                 "q":            "incident alert surveillance",
