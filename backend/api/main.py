@@ -31,6 +31,7 @@ try:
 except ImportError:
     pass
 from pathlib import Path
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Query, HTTPException, UploadFile, File, BackgroundTasks, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, Response
@@ -46,11 +47,37 @@ from api.deps import limiter, require_api_key
 
 # ─── App Setup ────────────────────────────────────────────────────────────────
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Replaces deprecated @app.on_event hooks. Code before `yield` runs on
+    startup; after yield runs on shutdown."""
+    from services.db import init_db
+    from services.tracing import setup_tracing
+    init_db()
+    UPLOAD_DIR.mkdir(exist_ok=True)
+    RESULTS_DIR.mkdir(exist_ok=True)
+    setup_tracing(app)  # no-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set
+
+    # Pre-warm CLIP text encoder in background — eliminates ~30s cold start on first chat
+    import threading
+    def _warm_clip():
+        try:
+            from services.clip_search import encode_text
+            encode_text("security camera footage person walking")
+            logger.info("CLIP text encoder pre-warmed")
+        except Exception as e:
+            logger.warning("CLIP warmup failed: %s", e)
+    threading.Thread(target=_warm_clip, daemon=True).start()
+
+    yield
+
+
 app = FastAPI(
     title="Sentinel-Stream API",
     description="AI Video Surveillance Backend — Upload, Analyze, Search",
     version="2.0.0",
     dependencies=[Depends(require_api_key)],
+    lifespan=lifespan,
 )
 
 # Rate limiting (per-IP). The dependency skips /api/health* and docs paths
@@ -115,28 +142,7 @@ class MemoryQueryRequest(BaseModel):
     video_id: Optional[str] = None
 
 
-# ─── Startup ──────────────────────────────────────────────────────────────────
-
-@app.on_event("startup")
-def startup():
-    from services.db import init_db
-    from services.tracing import setup_tracing
-    init_db()
-    UPLOAD_DIR.mkdir(exist_ok=True)
-    RESULTS_DIR.mkdir(exist_ok=True)
-    # Tracing is a no-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
-    setup_tracing(app)
-
-    # Pre-warm CLIP text encoder in background — eliminates ~30s cold start on first chat
-    import threading
-    def _warm_clip():
-        try:
-            from services.clip_search import encode_text
-            encode_text("security camera footage person walking")
-            logger.info("✅ CLIP text encoder pre-warmed")
-        except Exception as e:
-            logger.warning(f"⚠️  CLIP warmup failed: {e}")
-    threading.Thread(target=_warm_clip, daemon=True).start()
+# (Startup logic moved to the `lifespan` async context manager above.)
 
 
 # ─── Health ───────────────────────────────────────────────────────────────────
