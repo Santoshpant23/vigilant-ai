@@ -1,0 +1,97 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vigilant-ai-backend"
+version = "0.2.0"
+description = "Vigilant AI — video surveillance intelligence backend"
+requires-python = ">=3.11"
+# Runtime deps live in requirements.txt for compatibility with the existing
+# install flow ("pip install -r requirements.txt"). pyproject keeps the dev
+# extras and tool configuration only.
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "pytest-asyncio>=0.23",
+    "hypothesis>=6.100",
+    "ruff>=0.6",
+    "mypy>=1.10",
+    "types-requests",
+]
+
+[tool.setuptools]
+packages = ["api", "services", "workers"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "slow: tests that take more than a second",
+    "integration: tests that hit external services (skipped in CI by default)",
+]
+filterwarnings = [
+    # Treat our own deprecation warnings as errors so we catch regressions.
+    "error::DeprecationWarning:services.*",
+    "error::DeprecationWarning:api.*",
+    # External libs may emit deprecation warnings we don't control.
+    "ignore::DeprecationWarning:google.*",
+    "ignore::DeprecationWarning:pydantic.*",
+]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = [
+    ".venv",
+    "venv",
+    ".clip_cache",
+    "vectordb_data",
+    "uploads",
+    "results",
+]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear (likely bugs)
+    "UP",  # pyupgrade
+    "C4",  # comprehensions
+    "SIM", # simplify
+]
+ignore = [
+    "E501",  # line too long (line-length handles)
+    "B008",  # function-call-in-default-argument — common FastAPI pattern (Depends, Query)
+    "SIM117",# nested with — sometimes clearer than combined
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["B011", "SIM"]  # asserts in tests; loose style
+"workers/inference.py" = ["E402", "F401", "UP"]  # Modal imports inside fn, version-tolerant
+
+[tool.mypy]
+python_version = "3.11"
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_unused_configs = true
+strict_equality = true
+# Most modules are strict; workers/inference.py is lenient because the Modal
+# SDK has loose stubs and uses runtime decorators that confuse mypy.
+disallow_untyped_defs = false  # gradual — turn on per-module as we add types
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "workers.inference"
+ignore_errors = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false
+ignore_errors = false
