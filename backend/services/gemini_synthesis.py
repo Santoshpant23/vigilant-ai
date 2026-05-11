@@ -11,7 +11,10 @@ Uses Gemini 2.5 Flash (free tier: 30 RPM, 1M tokens/day).
 """
 
 from __future__ import annotations
-import os, json, asyncio, threading
+import os
+import json
+import asyncio
+import threading
 from typing import List, Dict, Any, Optional, AsyncIterator
 
 
@@ -159,7 +162,8 @@ def _call_gemini_once(prompt: str, timeout_s: float = _GEMINI_SYNTHESIS_TIMEOUT_
 
 def _call_gemini(prompt: str, max_tokens: int = 2048) -> str:
     """Call Gemini with exponential backoff retry on rate limits and transient errors."""
-    import time, random
+    import time
+    import random
     MAX_RETRIES = 3
     last_exc = None
 
@@ -465,7 +469,8 @@ async def chat_answer_stream(
                 yield text
 
     def _run_stream():
-        import time, random
+        import time
+        import random
         MAX_RETRIES = 3
         for attempt in range(MAX_RETRIES):
             try:

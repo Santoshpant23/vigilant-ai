@@ -61,9 +61,7 @@ def test_host_reads_from_settings(monkeypatch: pytest.MonkeyPatch):
     # _host() reads from `settings` module-level singleton; reload re-binds it
     import services.config as cfg
     assert cfg.settings.vectordb_host == "vectorai.example.com:50051"
-    # _host uses the same module singleton via `from services.config import settings`
-    # but it's a closure — and module-level `settings` in vectordb.py captured
-    # the *original* singleton at import time. The reload pattern fixes the
-    # cfg.settings but not vectordb.settings. Best-effort assertion:
-    # (real users will see this on cold start, not mid-process.)
-    s.vectordb_host  # smoke
+    assert s.vectordb_host == "vectorai.example.com:50051"
+    # NOTE: vectordb.py captured the *original* `settings` singleton at import
+    # time; reloading cfg.settings does NOT retroactively update it within the
+    # same process. Real users see new values on cold start, which is fine.

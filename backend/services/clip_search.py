@@ -11,7 +11,9 @@ Results merged and ranked by relevance.
 """
 
 from __future__ import annotations
-import os, re, threading
+import os
+import re
+import threading
 from typing import List, Dict, Any, Optional
 from pathlib import Path
 

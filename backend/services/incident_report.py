@@ -167,7 +167,7 @@ def report_to_text(report: Dict) -> str:
     """Render a report dict as a human-readable plain-text document."""
     lines = [
         "=" * 70,
-        f"  VIGILANT-AI SECURITY INCIDENT REPORT",
+        "  VIGILANT-AI SECURITY INCIDENT REPORT",
         "=" * 70,
         f"  Report ID   : {report.get('report_id', 'N/A')}",
         f"  Video       : {report.get('video_name', '')}",

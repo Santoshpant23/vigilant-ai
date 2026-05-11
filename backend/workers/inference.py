@@ -178,7 +178,9 @@ def download_models():
       CLIP ViT-L/14   ~  890 MB
       Qwen2.5-VL-7B   ~ 15.5 GB  (BF16)
     """
-    import os, shutil, glob
+    import os
+    import shutil
+    import glob
     os.environ["HF_HOME"]            = MODEL_CACHE_DIR
     os.environ["TRANSFORMERS_CACHE"] = MODEL_CACHE_DIR
     os.environ["YOLO_CONFIG_DIR"]    = "/tmp/Ultralytics"
@@ -200,7 +202,7 @@ def download_models():
     CLIPModel.from_pretrained(CLIP_MODEL_ID,     cache_dir=MODEL_CACHE_DIR)
     CLIPProcessor.from_pretrained(CLIP_MODEL_ID, cache_dir=MODEL_CACHE_DIR)
 
-    logger.info(f"⬇️  Qwen2.5-VL-7B-Instruct (~15.5 GB, BF16) — this takes a few minutes...")
+    logger.info("⬇️  Qwen2.5-VL-7B-Instruct (~15.5 GB, BF16) — this takes a few minutes...")
     # Use snapshot_download: streams files to disk without loading into CPU RAM.
     # Saves to QWEN_LOCAL_DIR inside the persistent Modal Volume.
     snapshot_download(
@@ -806,7 +808,8 @@ class FeatureExtractor:
         Returns structured JSON with boolean flags + brief description.
         This is the Modal GPU compute layer — real transformer inference, no API calls.
         """
-        import json, time as _t
+        import json
+        import time as _t
         import torch
         from qwen_vl_utils import process_vision_info
 
@@ -899,7 +902,8 @@ class FeatureExtractor:
         Called from _vlm_caption() in a background thread while Qwen runs on GPU.
         Returns parsed JSON dict with 'description' and boolean flags.
         """
-        import io, json
+        import io
+        import json
         from google import genai
         from google.genai import types
 
@@ -936,7 +940,9 @@ class FeatureExtractor:
         # in parallel via .map(). Every container finishes YOLO+CLIP at the same
         # moment and hammers Gemini simultaneously. gemini-2.5-pro free tier = 5 RPM.
         # 11 sub-clips → 6 instantly fail with 429. Fix: jitter + retry.
-        import time as _time, random as _random, traceback as _tb
+        import time as _time
+        import random as _random
+        import traceback as _tb
 
         _FAIL = {"description": "API error", "is_fighting": False,
                  "is_stealing": False, "is_erratic": False}
@@ -969,7 +975,7 @@ class FeatureExtractor:
                         finish = response.candidates[0].finish_reason if response.candidates else "unknown"
                         logger.warning(f"  ⚠️ Gemini empty response (finish_reason={finish}) — safety filter")
                     except Exception:
-                        logger.warning(f"  ⚠️ Gemini empty response — safety filter")
+                        logger.warning("  ⚠️ Gemini empty response — safety filter")
                     return _FAIL
                 break  # ← success
             except Exception as _e:
@@ -1095,7 +1101,7 @@ def main(video_path: str = "test.mp4"):
     # We need the video duration to build chunk list.
     # Quick local check using Path stat doesn't give us duration, so we query
     # the volume via a lightweight Modal call.
-    logger.info(f"\n📐 Computing chunk boundaries...")
+    logger.info("\n📐 Computing chunk boundaries...")
     total_seconds: float = get_video_duration.remote(video_name)
     from workers.pipeline import make_video_chunks
     raw_chunks = make_video_chunks(total_seconds, CHUNK_DURATION)
@@ -1148,7 +1154,7 @@ def main(video_path: str = "test.mp4"):
     alerts.sort(key=lambda e: e["alert"]["score"], reverse=True)
 
     logger.info(f"\n{'─'*54}")
-    logger.info(f"  📊 SENTINEL-STREAM RESULTS")
+    logger.info("  📊 SENTINEL-STREAM RESULTS")
     logger.info(f"{'─'*54}")
     logger.info(f"  Video                  : {video_name}")
     logger.info(f"  Duration               : {total_seconds:.0f}s  ({total_seconds/60:.1f} min)")
@@ -1187,7 +1193,7 @@ def main(video_path: str = "test.mp4"):
     logger.warning(f"🚨 {alerts_path}  ({len(alerts)} alerts)")
 
     if alerts:
-        logger.warning(f"\n🚨 TOP ALERTS:")
+        logger.warning("\n🚨 TOP ALERTS:")
         for a in alerts[:5]:
             label = a["event"]["label"]
             logger.warning(

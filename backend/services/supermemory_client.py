@@ -17,7 +17,8 @@ Supermemory /v4/search response shape (confirmed):
 """
 
 from __future__ import annotations
-import os, json
+import os
+import json
 from typing import List, Dict, Any, Optional
 
 from services.config import settings

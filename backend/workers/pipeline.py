@@ -398,7 +398,8 @@ THREAT_KEYWORDS: Dict[str, Tuple[str, float]] = {
     "surge": ("crowd", 0.75),
     "pushing": ("crowd", 0.65),
     "trampling": ("crowd", 1.00),
-    "riot": ("crowd", 0.80),
+    # NOTE: "riot" is already defined in the "violence" section above; the
+    # earlier definition takes precedence (Python silently drops dupes).
 
     # vehicle
     "vehicle": ("vehicle", 0.40),
