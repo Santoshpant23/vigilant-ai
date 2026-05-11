@@ -15,6 +15,11 @@ import os, json, asyncio, threading
 from typing import List, Dict, Any, Optional, AsyncIterator
 
 
+
+from services.logger import get_logger
+
+logger = get_logger(__name__)
+
 # ─── JSON Cleaner ─────────────────────────────────────────────────────────────
 
 def _clean_json_string(raw: str) -> str:
@@ -156,14 +161,17 @@ def _call_gemini(prompt: str, max_tokens: int = 2048) -> str:
 
             if attempt < MAX_RETRIES - 1 and (rate_limited or server_err):
                 backoff = (2 ** attempt) * (10 if rate_limited else 3) + random.uniform(1, 3)
-                print(f"Gemini synthesis {'rate-limited' if rate_limited else 'server error'} "
-                      f"(attempt {attempt+1}/{MAX_RETRIES}) — retry in {backoff:.1f}s")
+                logger.warning(
+                    "Gemini synthesis %s (attempt %d/%d) - retry in %.1fs",
+                    "rate-limited" if rate_limited else "server error",
+                    attempt + 1, MAX_RETRIES, backoff,
+                )
                 time.sleep(backoff)
             else:
-                print(f"Gemini synthesis error ({type(e).__name__}): {e}")
+                logger.error(f"Gemini synthesis error ({type(e).__name__}): {e}")
                 return ""
 
-    print(f"Gemini synthesis: all {MAX_RETRIES} attempts failed. Last: {last_exc}")
+    logger.error(f"Gemini synthesis: all {MAX_RETRIES} attempts failed. Last: {last_exc}")
     return ""
 
 
@@ -284,7 +292,7 @@ RISK LEVEL RULES:
             "tags": result.get("tags", []),
         }
     except (json.JSONDecodeError, KeyError) as e:
-        print(f"Gemini JSON parse error: {e}\nRaw: {raw[:500]}")
+        logger.error(f"Gemini JSON parse error: {e}\nRaw: {raw[:500]}")
         return _default_synthesis(events, video_name)
 
 
@@ -449,11 +457,14 @@ async def chat_answer_stream(
                 server_err   = any(x in err for x in ("500", "502", "503", "overloaded"))
                 if attempt < MAX_RETRIES - 1 and (rate_limited or server_err):
                     backoff = (2 ** attempt) * (8 if rate_limited else 2) + random.uniform(1, 2)
-                    print(f"Gemini stream {'rate-limited' if rate_limited else 'server error'} "
-                          f"(attempt {attempt+1}/{MAX_RETRIES}) — retry in {backoff:.1f}s")
+                    logger.warning(
+                        "Gemini stream %s (attempt %d/%d) - retry in %.1fs",
+                        "rate-limited" if rate_limited else "server error",
+                        attempt + 1, MAX_RETRIES, backoff,
+                    )
                     time.sleep(backoff)
                 else:
-                    print(f"Gemini stream error ({type(e).__name__}): {e}")
+                    logger.error(f"Gemini stream error ({type(e).__name__}): {e}")
                     break
         loop.call_soon_threadsafe(queue.put_nowait, None)  # sentinel always sent
 

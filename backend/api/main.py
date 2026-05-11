@@ -19,6 +19,11 @@ from __future__ import annotations
 import os, json, time, math, traceback, re
 from collections import OrderedDict
 
+
+from services.logger import get_logger
+
+logger = get_logger(__name__)
+
 # Load .env from backend/ directory before anything else reads os.environ
 try:
     from dotenv import load_dotenv
@@ -114,9 +119,9 @@ def startup():
         try:
             from services.clip_search import encode_text
             encode_text("security camera footage person walking")
-            print("✅ CLIP text encoder pre-warmed")
+            logger.info("✅ CLIP text encoder pre-warmed")
         except Exception as e:
-            print(f"⚠️  CLIP warmup failed: {e}")
+            logger.warning(f"⚠️  CLIP warmup failed: {e}")
     threading.Thread(target=_warm_clip, daemon=True).start()
 
 
@@ -148,7 +153,7 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
         video_vol = modal.Volume.from_name("vigilant-videos", create_if_missing=True)
         with video_vol.batch_upload(force=True) as batch:
             batch.put_file(file_path, video_name)
-        print(f"[upload] '{video_name}' → Modal Volume")
+        logger.info(f"[upload] '{video_name}' → Modal Volume")
 
         # Step 2: Call deployed Modal functions
         _set_job(video_id, {"status": "processing", "progress": 25, "error": None})
@@ -159,7 +164,7 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
         extractor = FeatureExtractorCls()
 
         total_seconds = get_video_duration.remote(video_name)
-        print(f"[upload] Duration: {total_seconds:.1f}s")
+        logger.info(f"[upload] Duration: {total_seconds:.1f}s")
         _jobs[video_id]["progress"] = 35
 
         num_chunks = max(1, math.ceil(total_seconds / 300.0))
@@ -173,7 +178,7 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
         chunked_results = list(chunk_and_score.map(chunk_args, order_outputs=True))
         cpu_time_s = time.time() - t_cpu_start
         all_subclips = [sc for chunk_scs in chunked_results for sc in chunk_scs]
-        print(f"[upload] {len(all_subclips)} sub-clips (CPU phase: {cpu_time_s:.1f}s)")
+        logger.info(f"[upload] {len(all_subclips)} sub-clips (CPU phase: {cpu_time_s:.1f}s)")
 
         _jobs[video_id]["progress"] = 60
 
@@ -189,7 +194,7 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
         # Defensive: a failed worker can produce an event without "start". Don't crash the
         # whole upload — sort what we can, treat missing as 0.
         events.sort(key=lambda e: e.get("start", 0) if isinstance(e, dict) else 0)
-        print(f"[upload] {len(events)} events (GPU phase: {gpu_time_s:.1f}s)")
+        logger.info(f"[upload] {len(events)} events (GPU phase: {gpu_time_s:.1f}s)")
 
         _jobs[video_id]["progress"] = 75
 
@@ -218,7 +223,7 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
 
         _cleanup(file_path)
         _set_job(video_id, {"status": "done", "progress": 100, "error": None})
-        print(f"[upload] Complete '{video_name}' in {total_time_s:.1f}s")
+        logger.info(f"[upload] Complete '{video_name}' in {total_time_s:.1f}s")
 
     except Exception as e:
         traceback.print_exc()

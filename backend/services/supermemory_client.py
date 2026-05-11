@@ -20,6 +20,11 @@ from __future__ import annotations
 import os, json
 from typing import List, Dict, Any, Optional
 
+
+from services.logger import get_logger
+
+logger = get_logger(__name__)
+
 try:
     from dotenv import load_dotenv
     load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
@@ -130,7 +135,7 @@ def store_video_intelligence(
       2. Per-video "video:{id}" → per-video retrieval works
     """
     if not _is_configured():
-        print("[WARN] Supermemory: no API key set (SUPERMEMORY_API_KEY). Skipping.")
+        logger.warning("[WARN] Supermemory: no API key set (SUPERMEMORY_API_KEY). Skipping.")
         return False
 
     import httpx
@@ -158,9 +163,9 @@ def store_video_intelligence(
                 timeout=15,
             )
             resp.raise_for_status()
-            print(f"[OK] Supermemory: stored '{video_name}' in [{tag}] (risk={risk_level})")
+            logger.info(f"[OK] Supermemory: stored '{video_name}' in [{tag}] (risk={risk_level})")
         except Exception as e:
-            print(f"[WARN] Supermemory store failed for tag [{tag}]: {e}")
+            logger.error(f"[WARN] Supermemory store failed for tag [{tag}]: {e}")
             ok = False
 
     return ok
@@ -223,11 +228,11 @@ def query_intelligence(
             }
 
         # ── Supermemory returned nothing → local SQLite fallback ─────────────
-        print(f"[INFO] Supermemory: 0 results for '{query}' in [{container}]. Using SQLite fallback.")
+        logger.warning(f"[INFO] Supermemory: 0 results for '{query}' in [{container}]. Using SQLite fallback.")
         return _local_fallback(query, video_id)
 
     except Exception as e:
-        print(f"⚠️  Supermemory query failed: {e}")
+        logger.warning(f"⚠️  Supermemory query failed: {e}")
         return _local_fallback(query, video_id)
 
 

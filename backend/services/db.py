@@ -21,6 +21,10 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 
+from services.logger import get_logger
+
+logger = get_logger(__name__)
+
 
 def _utc_now_iso() -> str:
     """UTC timestamp with the 'Z' suffix our existing rows use.
@@ -165,7 +169,7 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE videos ADD COLUMN {col} {typedef}")
             except Exception:
                 pass  # column already exists
-    print(f"✅ SQLite DB ready at {DB_PATH.resolve()}")
+    logger.info("SQLite DB ready at %s", DB_PATH.resolve())
 
 
 # ─── Videos ───────────────────────────────────────────────────────────────────
@@ -528,5 +532,6 @@ def get_chat_history(video_id: str, limit: int = 50) -> List[Dict]:
 # ─── CLI test ─────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     init_db()
-    print("✅ SQLite schema created")
-    print(f"   DB file: {DB_PATH.resolve()}")
+    # CLI test path — keep stdout for direct user feedback.
+    logger.info("SQLite schema created")
+    logger.info(f"DB file: {DB_PATH.resolve()}")

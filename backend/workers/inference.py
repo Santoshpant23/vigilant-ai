@@ -40,6 +40,16 @@ from pathlib import Path
 from datetime import datetime
 from typing import List, Dict, Tuple, Any
 
+
+import logging
+
+# workers/inference.py runs inside Modal containers; only `workers/` is shipped
+# (see add_local_python_source below) so we can't import services.logger here.
+# Use stdlib logging — Modal captures it natively in container logs.
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s | %(message)s")
+logger = logging.getLogger(__name__)
+
+
 # ─── Config (plain Python literals — no deps) ──────────────────────────────────
 GPU_TYPE          = "A100"
 CHUNK_DURATION    = 300.0          # 5-minute segments for parallel CPU processing
@@ -177,20 +187,20 @@ def download_models():
     from transformers import CLIPModel, CLIPProcessor
     from huggingface_hub import snapshot_download
 
-    print("⬇️  YOLOv11-L...")
+    logger.info("⬇️  YOLOv11-L...")
     YOLO(YOLO_MODEL)
     # YOLO writes to /tmp when home isn't writable — copy from there to volume
     for search_dir in ["/tmp/Ultralytics", f"{os.path.expanduser('~')}/.config/Ultralytics"]:
         for f in glob.glob(f"{search_dir}/{YOLO_MODEL}"):
             dest = f"{MODEL_CACHE_DIR}/{YOLO_MODEL}"
             shutil.copy(f, dest)
-            print(f"  Copied {YOLO_MODEL} → {dest}")
+            logger.info(f"  Copied {YOLO_MODEL} → {dest}")
 
-    print("⬇️  CLIP ViT-L/14...")
+    logger.info("⬇️  CLIP ViT-L/14...")
     CLIPModel.from_pretrained(CLIP_MODEL_ID,     cache_dir=MODEL_CACHE_DIR)
     CLIPProcessor.from_pretrained(CLIP_MODEL_ID, cache_dir=MODEL_CACHE_DIR)
 
-    print(f"⬇️  Qwen2.5-VL-7B-Instruct (~15.5 GB, BF16) — this takes a few minutes...")
+    logger.info(f"⬇️  Qwen2.5-VL-7B-Instruct (~15.5 GB, BF16) — this takes a few minutes...")
     # Use snapshot_download: streams files to disk without loading into CPU RAM.
     # Saves to QWEN_LOCAL_DIR inside the persistent Modal Volume.
     snapshot_download(
@@ -198,11 +208,11 @@ def download_models():
         local_dir=QWEN_LOCAL_DIR,
         ignore_patterns=["*.msgpack", "*.h5", "original/"],  # skip non-PyTorch formats
     )
-    print(f"  ✅ Qwen2.5-VL-7B saved → {QWEN_LOCAL_DIR}")
+    logger.info(f"  ✅ Qwen2.5-VL-7B saved → {QWEN_LOCAL_DIR}")
 
     model_vol.commit()
-    print("✅ All models saved to Modal Volume 'vigilant-model-weights'")
-    print("   YOLO + CLIP + Qwen2.5-VL-7B (3 neural networks per GPU container)")
+    logger.info("✅ All models saved to Modal Volume 'vigilant-model-weights'")
+    logger.info("   YOLO + CLIP + Qwen2.5-VL-7B (3 neural networks per GPU container)")
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -260,8 +270,10 @@ def chunk_and_score(args: Tuple) -> List[Dict]:
         return []
 
     chunk_dur = chunk_end - chunk_start
-    print(f"  📦 Chunk {chunk_index}: {chunk_start:.0f}s–{chunk_end:.0f}s "
-          f"({chunk_dur:.1f}s of {total_secs:.1f}s total)")
+    logger.info(
+        "Chunk %d: %.0fs-%.0fs (%.1fs of %.1fs total)",
+        chunk_index, chunk_start, chunk_end, chunk_dur, total_secs,
+    )
 
     # ── Seek to chunk start ───────────────────────────────────────────────────
     cap.set(cv2.CAP_PROP_POS_MSEC, chunk_start * 1000)
@@ -295,7 +307,7 @@ def chunk_and_score(args: Tuple) -> List[Dict]:
 
     # ── Find active windows within this chunk ─────────────────────────────────
     raw_windows = find_active_windows(motion_scores)
-    print(f"    🎯 Chunk {chunk_index}: {len(raw_windows)} active windows")
+    logger.info(f"    🎯 Chunk {chunk_index}: {len(raw_windows)} active windows")
 
     # ── Determine recording hour for after-hours flag ─────────────────────────
     mtime          = os.path.getmtime(video_path)
@@ -328,7 +340,7 @@ def chunk_and_score(args: Tuple) -> List[Dict]:
                 quality    = 0.5 * min(brightness / 0.15, 1.0) + 0.5 * min(blur / 150.0, 1.0)
 
             if quality < 0.08:
-                print(f"    ⚠️  Sub-clip dropped (quality={quality:.2f})")
+                logger.warning(f"    ⚠️  Sub-clip dropped (quality={quality:.2f})")
                 continue
 
             subclip_datas.append({
@@ -344,7 +356,7 @@ def chunk_and_score(args: Tuple) -> List[Dict]:
             })
             subclip_global_idx += 1
 
-    print(f"    ✅ Chunk {chunk_index}: {len(subclip_datas)} sub-clips ready for GPU")
+    logger.info(f"    ✅ Chunk {chunk_index}: {len(subclip_datas)} sub-clips ready for GPU")
     return subclip_datas
 
 
@@ -400,11 +412,11 @@ class FeatureExtractor:
         os.environ["YOLO_CONFIG_DIR"]    = "/tmp/Ultralytics"
 
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        print(f"🚀 Container | device={self.device} | gpu={GPU_TYPE}")
+        logger.info(f"🚀 Container | device={self.device} | gpu={GPU_TYPE}")
 
         # ── Model 1: YOLO ─────────────────────────────────────────────────────
         self.yolo = YOLO(YOLO_MODEL)
-        print("✅ YOLOv11-L")
+        logger.info("✅ YOLOv11-L")
 
         # ── Model 2: CLIP ─────────────────────────────────────────────────────
         self.clip_model     = CLIPModel.from_pretrained(
@@ -414,14 +426,14 @@ class FeatureExtractor:
             CLIP_MODEL_ID, cache_dir=MODEL_CACHE_DIR
         )
         self.clip_model.eval()
-        print("✅ CLIP ViT-L/14")
+        logger.info("✅ CLIP ViT-L/14")
 
         # ── Model 3: Qwen2.5-VL-7B ───────────────────────────────────────────
         # Prefer the local Modal Volume snapshot when available.
         # If missing, fall back to Hugging Face Hub repo id.
         qwen_source = QWEN_LOCAL_DIR if os.path.isdir(QWEN_LOCAL_DIR) else QWEN_MODEL_ID
         qwen_load_kwargs = {"local_files_only": True} if qwen_source == QWEN_LOCAL_DIR else {}
-        print(f"🔎 Qwen source: {qwen_source}")
+        logger.debug(f"🔎 Qwen source: {qwen_source}")
 
         # Loaded in BF16 — uses ~15.5 GB VRAM. Total with YOLO+CLIP: ~19 GB / 40 GB A100.
         # SDPA attention (PyTorch built-in) — no flash-attn compilation needed.
@@ -443,7 +455,7 @@ class FeatureExtractor:
             **qwen_load_kwargs,
         )
         self.qwen_model.eval()
-        print(f"✅ Qwen2.5-VL-7B | 🟢 3 models loaded on {GPU_TYPE}")
+        logger.info(f"✅ Qwen2.5-VL-7B | 🟢 3 models loaded on {GPU_TYPE}")
 
     @modal.method()
     def extract_from_window(self, window: Dict) -> Dict:
@@ -489,7 +501,7 @@ class FeatureExtractor:
                 tracker="bytetrack.yaml", persist=True, verbose=False,
             )
         except Exception as e:
-            print(f"  ⚠️  Tracking fallback ({e})")
+            logger.warning(f"  ⚠️  Tracking fallback ({e})")
             results = self.yolo(bgr_only, conf=YOLO_CONF, verbose=False)
 
         people_max  = 0
@@ -660,7 +672,7 @@ class FeatureExtractor:
         alert_reason = event_label
 
         icon = "🚨" if alert_stage in ("A", "B", "C") else "✅"
-        print(f"  {icon} {clip_id}: {event_label} | people={people_max} | alert={alert_stage}({alert_score:.2f})")
+        logger.info(f"  {icon} {clip_id}: {event_label} | people={people_max} | alert={alert_stage}({alert_score:.2f})")
 
         # ── Build clean output ────────────────────────────────────────────────
         # JSON-friendly output: no raw embeddings or trajectory arrays
@@ -757,7 +769,7 @@ class FeatureExtractor:
             try:
                 gemini_result[0] = self._vlm_caption_gemini(keyframes)
             except Exception as e:
-                print(f"  ⚠️  Gemini thread error: {e}")
+                logger.warning(f"  ⚠️  Gemini thread error: {e}")
             finally:
                 gemini_done.set()
 
@@ -859,7 +871,7 @@ class FeatureExtractor:
             )[0].strip()
 
             elapsed_ms = round((_t.time() - t0) * 1000)
-            print(f"  🧠 Qwen2.5-VL: {elapsed_ms}ms | out={raw[:80]}")
+            logger.info(f"  🧠 Qwen2.5-VL: {elapsed_ms}ms | out={raw[:80]}")
 
             # Extract JSON (safety net if model outputs any preamble)
             bs = raw.find('{')
@@ -878,7 +890,7 @@ class FeatureExtractor:
 
         except Exception as e:
             elapsed_ms = round((_t.time() - t0) * 1000)
-            print(f"  ⚠️  Qwen inference error ({type(e).__name__}): {e}")
+            logger.warning(f"  ⚠️  Qwen inference error ({type(e).__name__}): {e}")
             return {**_FAIL, "_inference_ms": elapsed_ms}
 
     def _vlm_caption_gemini(self, keyframes: List) -> Dict:
@@ -939,8 +951,10 @@ class FeatureExtractor:
 
         for _attempt in range(MAX_RETRIES):
             try:
-                print(f"  🔑 Gemini (attempt {_attempt+1}/{MAX_RETRIES}) "
-                      f"key=...{GEMINI_API_KEY[-6:]} model={GEMINI_MODEL_ID}")
+                logger.info(
+                    "Gemini (attempt %d/%d) key=...%s model=%s",
+                    _attempt + 1, MAX_RETRIES, GEMINI_API_KEY[-6:], GEMINI_MODEL_ID,
+                )
                 response = client.models.generate_content(
                     model=GEMINI_MODEL_ID,
                     contents=parts,
@@ -953,9 +967,9 @@ class FeatureExtractor:
                 if not raw:
                     try:
                         finish = response.candidates[0].finish_reason if response.candidates else "unknown"
-                        print(f"  ⚠️ Gemini empty response (finish_reason={finish}) — safety filter")
+                        logger.warning(f"  ⚠️ Gemini empty response (finish_reason={finish}) — safety filter")
                     except Exception:
-                        print(f"  ⚠️ Gemini empty response — safety filter")
+                        logger.warning(f"  ⚠️ Gemini empty response — safety filter")
                     return _FAIL
                 break  # ← success
             except Exception as _e:
@@ -968,17 +982,20 @@ class FeatureExtractor:
                 if _attempt < MAX_RETRIES - 1 and (_rate_limited or _server_err or _network_err):
                     # Rate limit: wait longer (15s base × 2^attempt). Server error: 4s base.
                     _backoff = (2 ** _attempt) * (15 if _rate_limited else 4) + _random.uniform(1, 4)
-                    print(f"  ⚠️ Gemini {'rate-limited' if _rate_limited else 'server error'} "
-                          f"(attempt {_attempt+1}/{MAX_RETRIES}) — retry in {_backoff:.1f}s")
+                    logger.warning(
+                        "Gemini %s (attempt %d/%d) - retry in %.1fs",
+                        "rate-limited" if _rate_limited else "server error",
+                        _attempt + 1, MAX_RETRIES, _backoff,
+                    )
                     _time.sleep(_backoff)
                 else:
                     # Non-retryable (403 bad key, 404 bad model) or all retries used
-                    print(f"  ❌ Gemini failed ({type(_e).__name__}): {_e}")
-                    print(_tb.format_exc())
+                    logger.error("Gemini failed (%s): %s", type(_e).__name__, _e)
+                    logger.error(_tb.format_exc())
                     return _FAIL
         else:
             # for-loop completed without break → all retries exhausted
-            print(f"  ❌ Gemini: all {MAX_RETRIES} attempts failed. Last: {_last_exc}")
+            logger.error(f"  ❌ Gemini: all {MAX_RETRIES} attempts failed. Last: {_last_exc}")
             return _FAIL
 
         # Strip markdown fences if present
@@ -1008,7 +1025,7 @@ class FeatureExtractor:
                 "is_erratic":  bool(result.get("is_erratic", False)),
             }
         except Exception as e:
-            print(f"  ⚠️ Gemini JSON parse failed: {e} | raw={raw[:120]}")
+            logger.warning(f"  ⚠️ Gemini JSON parse failed: {e} | raw={raw[:120]}")
             return {
                 "description": raw[:500] if raw else "Parse error",
                 "is_fighting": False,
@@ -1062,29 +1079,31 @@ def main(video_path: str = "test.mp4"):
 
     video_file = Path(video_path)
     if not video_file.exists():
-        print(f"❌  Video not found: {video_file.resolve()}")
+        logger.error(f"❌  Video not found: {video_file.resolve()}")
         sys.exit(1)
 
     RESULTS_DIR.mkdir(exist_ok=True)
     video_name = video_file.name
 
     # ── Step 1: Upload video to Modal Volume ──────────────────────────────────
-    print(f"\n📤 Uploading '{video_name}' → Modal Volume...")
+    logger.info(f"\n📤 Uploading '{video_name}' → Modal Volume...")
     with video_vol.batch_upload(force=True) as batch:
         batch.put_file(str(video_file), video_name)
-    print("✅ Upload done")
+    logger.info("✅ Upload done")
 
     # ── Step 2: Compute chunk boundaries (handles non-multiples) ─────────────
     # We need the video duration to build chunk list.
     # Quick local check using Path stat doesn't give us duration, so we query
     # the volume via a lightweight Modal call.
-    print(f"\n📐 Computing chunk boundaries...")
+    logger.info(f"\n📐 Computing chunk boundaries...")
     total_seconds: float = get_video_duration.remote(video_name)
     from workers.pipeline import make_video_chunks
     raw_chunks = make_video_chunks(total_seconds, CHUNK_DURATION)
-    print(f"  Video duration : {total_seconds:.1f}s  ({total_seconds/60:.1f} min)")
-    print(f"  Chunks created : {len(raw_chunks)}  "
-          f"(last chunk: {raw_chunks[-1][0]:.0f}s–{raw_chunks[-1][1]:.0f}s)")
+    logger.info(f"  Video duration : {total_seconds:.1f}s  ({total_seconds/60:.1f} min)")
+    logger.info(
+        "Chunks created : %d (last: %.0fs-%.0fs)",
+        len(raw_chunks), raw_chunks[-1][0], raw_chunks[-1][1],
+    )
 
     # Build args tuples: (video_name, start, end, chunk_index)
     chunk_args = [
@@ -1093,8 +1112,7 @@ def main(video_path: str = "test.mp4"):
     ]
 
     # ── Step 3: Parallel CPU — motion scoring + sub-clip detection ────────────
-    print(f"\n🔍 Layer 0+1 — Chunking + motion scoring "
-          f"({len(chunk_args)} parallel CPU workers)...")
+    logger.info("Layer 0+1 - Chunking + motion scoring (%d parallel CPU workers)", len(chunk_args))
     t0 = time.time()
     chunked_results: List[List[Dict]] = list(
         chunk_and_score.map(chunk_args, order_outputs=True)
@@ -1104,16 +1122,17 @@ def main(video_path: str = "test.mp4"):
         sc for chunk_scs in chunked_results for sc in chunk_scs
     ]
     cpu_time = time.time() - t0
-    print(f"✅ {len(all_subclips)} active 10s sub-clips found in {cpu_time:.1f}s "
-          f"(across {len(chunk_args)} parallel workers)")
+    logger.info(
+        "%d active 10s sub-clips found in %.1fs (across %d parallel workers)",
+        len(all_subclips), cpu_time, len(chunk_args),
+    )
 
     if not all_subclips:
-        print("⚠️  No active sub-clips detected. Exiting.")
+        logger.warning("⚠️  No active sub-clips detected. Exiting.")
         return
 
     # ── Step 4: Parallel GPU — feature extraction ─────────────────────────────
-    print(f"\n⚡ Layers 2–6 — {len(all_subclips)} sub-clips → "
-          f"parallel A10G workers...")
+    logger.info("Layers 2-6 - %d sub-clips -> parallel A10G workers", len(all_subclips))
     t_gpu = time.time()
     extractor = FeatureExtractor()
     events: List[Dict] = list(
@@ -1128,21 +1147,21 @@ def main(video_path: str = "test.mp4"):
     events.sort(key=lambda e: e["start"])
     alerts.sort(key=lambda e: e["alert"]["score"], reverse=True)
 
-    print(f"\n{'─'*54}")
-    print(f"  📊 SENTINEL-STREAM RESULTS")
-    print(f"{'─'*54}")
-    print(f"  Video                  : {video_name}")
-    print(f"  Duration               : {total_seconds:.0f}s  ({total_seconds/60:.1f} min)")
-    print(f"  5-min Chunks           : {len(chunk_args)}  (CPU parallel workers)")
-    print(f"  10s Sub-clips processed: {len(events)}")
-    print(f"  Alerts triggered       : {len(alerts)}")
-    print(f"  Stage C (critical)     : {len(stage_c)}")
-    print(f"  GPU                    : {GPU_TYPE}")
-    print(f"  CPU phase time         : {cpu_time:.1f}s")
-    print(f"  GPU phase time         : {gpu_time:.1f}s")
-    print(f"  Total pipeline time    : {total_time:.1f}s")
-    print(f"  GPU workers used       : {len(all_subclips)} parallel A10G containers")
-    print(f"{'─'*54}\n")
+    logger.info(f"\n{'─'*54}")
+    logger.info(f"  📊 SENTINEL-STREAM RESULTS")
+    logger.info(f"{'─'*54}")
+    logger.info(f"  Video                  : {video_name}")
+    logger.info(f"  Duration               : {total_seconds:.0f}s  ({total_seconds/60:.1f} min)")
+    logger.info(f"  5-min Chunks           : {len(chunk_args)}  (CPU parallel workers)")
+    logger.info(f"  10s Sub-clips processed: {len(events)}")
+    logger.info(f"  Alerts triggered       : {len(alerts)}")
+    logger.info(f"  Stage C (critical)     : {len(stage_c)}")
+    logger.info(f"  GPU                    : {GPU_TYPE}")
+    logger.info(f"  CPU phase time         : {cpu_time:.1f}s")
+    logger.info(f"  GPU phase time         : {gpu_time:.1f}s")
+    logger.info(f"  Total pipeline time    : {total_time:.1f}s")
+    logger.info(f"  GPU workers used       : {len(all_subclips)} parallel A10G containers")
+    logger.info(f"{'─'*54}\n")
 
     events_path = RESULTS_DIR / "events.json"
     with open(events_path, "w") as f:
@@ -1164,17 +1183,20 @@ def main(video_path: str = "test.mp4"):
     with open(alerts_path, "w") as f:
         json.dump({"video": video_name, "alerts": alert_summary}, f, indent=2)
 
-    print(f"💾 {events_path}  ({len(events)} events)")
-    print(f"🚨 {alerts_path}  ({len(alerts)} alerts)")
+    logger.info(f"💾 {events_path}  ({len(events)} events)")
+    logger.warning(f"🚨 {alerts_path}  ({len(alerts)} alerts)")
 
     if alerts:
-        print(f"\n🚨 TOP ALERTS:")
+        logger.warning(f"\n🚨 TOP ALERTS:")
         for a in alerts[:5]:
             label = a["event"]["label"]
-            print(f"  [{a['alert']['stage']}] {a['clip_id']}  "
-                  f"{a['start']:.1f}s–{a['end']:.1f}s  "
-                  f"score={a['alert']['score']:.2f}  {label}")
-            print(f"       {a['caption'][:100]}...")
+            logger.warning(
+                "[%s] %s  %.1fs-%.1fs  score=%.2f  %s",
+                a['alert']['stage'], a['clip_id'],
+                a['start'], a['end'],
+                a['alert']['score'], label,
+            )
+            logger.info(f"       {a['caption'][:100]}...")
 
 
 # ── Helper: get video duration on Modal (reads from Volume) ───────────────────

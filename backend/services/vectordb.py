@@ -22,6 +22,11 @@ import zlib
 from typing import List, Dict, Any, Optional
 
 
+
+from services.logger import get_logger
+
+logger = get_logger(__name__)
+
 def _stable_vec_id(clip_id: str) -> int:
     # CRC32 is deterministic across processes (unlike Python's randomized hash()),
     # so re-ingesting the same clip_id upserts rather than duplicating, and
@@ -53,7 +58,7 @@ def ensure_collection() -> None:
 
     with CortexClient(VECTORDB_HOST) as client:
         version, uptime = client.health_check()
-        print(f"✅ Actian VectorAI connected | version={version} uptime={uptime:.0f}s")
+        logger.info(f"✅ Actian VectorAI connected | version={version} uptime={uptime:.0f}s")
 
         if not client.has_collection(COLLECTION_NAME):
             client.create_collection(
@@ -61,9 +66,9 @@ def ensure_collection() -> None:
                 dimension       = EMBEDDING_DIM,
                 distance_metric = DistanceMetric.COSINE,
             )
-            print(f"✅ Collection '{COLLECTION_NAME}' created (dim={EMBEDDING_DIM}, COSINE)")
+            logger.info(f"✅ Collection '{COLLECTION_NAME}' created (dim={EMBEDDING_DIM}, COSINE)")
         else:
-            print(f"ℹ️  Collection '{COLLECTION_NAME}' already exists")
+            logger.info(f"ℹ️  Collection '{COLLECTION_NAME}' already exists")
 
 
 # ─── Ingest ───────────────────────────────────────────────────────────────────
@@ -120,7 +125,7 @@ def ingest_events(events: List[Dict[str, Any]]) -> int:
             valid.append(e)
 
     if not valid:
-        print("⚠️  No valid embeddings to insert")
+        logger.warning("⚠️  No valid embeddings to insert")
         return 0
 
     # Build ids, vectors, payloads
@@ -163,7 +168,7 @@ def ingest_events(events: List[Dict[str, Any]]) -> int:
         )
         client.flush(COLLECTION_NAME)
 
-    print(f"✅ Inserted {len(valid)} events into VectorAI (skipped {len(events)-len(valid)} errors)")
+    logger.info(f"✅ Inserted {len(valid)} events into VectorAI (skipped {len(events)-len(valid)} errors)")
     return len(valid)
 
 
@@ -256,8 +261,8 @@ def collection_stats() -> Dict[str, Any]:
 
 # ─── CLI test ─────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    print("🔌 Testing Actian VectorAI connection...")
+    logger.info("🔌 Testing Actian VectorAI connection...")
     ensure_collection()
     stats = collection_stats()
-    print(f"📊 Collection stats: {stats}")
-    print("✅ VectorAI DB test passed")
+    logger.info(f"📊 Collection stats: {stats}")
+    logger.info("✅ VectorAI DB test passed")

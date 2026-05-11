@@ -15,6 +15,11 @@ import os, re, threading
 from typing import List, Dict, Any, Optional
 from pathlib import Path
 
+
+from services.logger import get_logger
+
+logger = get_logger(__name__)
+
 # ─── Query Expansion ─────────────────────────────────────────────────────────
 # Maps user intent to related visual/textual terms for better recall.
 
@@ -93,7 +98,7 @@ def _load_clip():
 
         os.makedirs(CACHE_DIR, exist_ok=True)
         os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
-        print("Loading CLIP text encoder (CPU)...")
+        logger.info("Loading CLIP text encoder (CPU)...")
 
         model = CLIPModel.from_pretrained(CLIP_MODEL_ID, cache_dir=str(CACHE_DIR))
         model.eval()
@@ -101,7 +106,7 @@ def _load_clip():
         # Assign last so other threads only see fully-loaded state.
         _clip_processor = processor
         _clip_model = model
-        print("CLIP text encoder loaded")
+        logger.info("CLIP text encoder loaded")
 
 
 def encode_text(query: str) -> List[float]:
@@ -154,11 +159,11 @@ def _search_vectorai(query: str, video_id: Optional[str], top_k: int) -> List[Di
     except RuntimeError as e:
         # Keep chat usable via caption search when local CLIP deps are absent.
         if not _clip_warned_unavailable:
-            print(f"VectorAI semantic search disabled: {e}")
+            logger.info(f"VectorAI semantic search disabled: {e}")
             _clip_warned_unavailable = True
         return []
     except Exception as e:
-        print(f"VectorAI search error: {e}")
+        logger.error(f"VectorAI search error: {e}")
         return []
 
 
@@ -180,7 +185,7 @@ def _search_captions(query: str, video_id: Optional[str], top_k: int) -> List[Di
                     results.append(h)
         return results[:top_k]
     except Exception as e:
-        print(f"Caption search error: {e}")
+        logger.error(f"Caption search error: {e}")
         return []
 
 

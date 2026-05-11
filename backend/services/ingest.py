@@ -16,6 +16,11 @@ import os
 from pathlib import Path
 
 
+
+from services.logger import get_logger
+
+logger = get_logger(__name__)
+
 def _strip_private(event: dict) -> dict:
     """Remove _prefixed keys (embeddings, trajectories) from event for JSON storage."""
     return {k: v for k, v in event.items() if not k.startswith("_")}
@@ -73,15 +78,19 @@ def _validate_synthesis(synthesis: dict, events: list) -> dict:
         new_intent  = _LABEL_TO_INTENT.get(top_label, "suspicious_behavior")
         synthesis["intent"] = [new_intent, "suspicious_behavior"]
         synthesis["risk_level"] = "high" if threat_ratio >= 0.5 else "medium"
-        print(f"  ⚠️  Synthesis override: intent corrected to '{new_intent}' "
-              f"({len(threat_labels_found)}/{n} clips had threat CV labels)")
+        logger.warning(
+            "Synthesis override: intent corrected to '%s' (%d/%d clips had threat CV labels)",
+            new_intent, len(threat_labels_found), n,
+        )
 
     # Case 2: many alerts but risk is low
     alert_ratio = alert_count / n
     if alert_ratio >= 0.5 and synthesis.get("risk_level", "low") == "low":
         synthesis["risk_level"] = "medium"
-        print(f"  ⚠️  Synthesis override: risk bumped low→medium "
-              f"({alert_count}/{n} clips had alerts)")
+        logger.warning(
+            "Synthesis override: risk bumped low->medium (%d/%d clips had alerts)",
+            alert_count, n,
+        )
 
     return synthesis
 
@@ -91,7 +100,7 @@ def ingest_results(events_json_path: str, delete_json: bool = False) -> None:
 
     path = Path(events_json_path)
     if not path.exists():
-        print(f"File not found: {path}")
+        logger.info(f"File not found: {path}")
         return
 
     with open(path) as f:
@@ -104,7 +113,7 @@ def ingest_results(events_json_path: str, delete_json: bool = False) -> None:
     video_id   = video_name.replace(".", "_").replace(" ", "_").lower()
 
     if not events:
-        print("No events in results file")
+        logger.info("No events in results file")
         return
 
     def _get_stage(e):
@@ -114,7 +123,7 @@ def ingest_results(events_json_path: str, delete_json: bool = False) -> None:
         return e.get("alert_stage", "none")
     alerts = [e for e in events if _get_stage(e) != "none"]
 
-    print(f"Ingesting {len(events)} events for '{video_name}'...")
+    logger.info(f"Ingesting {len(events)} events for '{video_name}'...")
 
     # ── 1. SQLite ──────────────────────────────────────────────────────────────
     init_db()
@@ -132,28 +141,28 @@ def ingest_results(events_json_path: str, delete_json: bool = False) -> None:
         gpu_time_s        = data.get("gpu_time_s", 0.0),
     )
     n_inserted = insert_events(video_id, events)
-    print(f"  SQLite: {n_inserted} events inserted")
+    logger.info(f"  SQLite: {n_inserted} events inserted")
 
     # ── 2. VectorAI ───────────────────────────────────────────────────────────
     try:
         from services.vectordb import ensure_collection, ingest_events
         ensure_collection()
         n_vectors = ingest_events(events)
-        print(f"  VectorAI: {n_vectors} embeddings inserted")
+        logger.info(f"  VectorAI: {n_vectors} embeddings inserted")
     except Exception as e:
-        print(f"  VectorAI: skipped ({e})")
+        logger.warning(f"  VectorAI: skipped ({e})")
 
     # ── 3. Gemini Synthesis ───────────────────────────────────────────────────
     synthesis: dict = {}
     try:
         from services.gemini_synthesis import synthesize_video
-        print("  Gemini: synthesizing video summary...")
+        logger.info("  Gemini: synthesizing video summary...")
         synthesis = synthesize_video(events, video_name)
         synthesis = _validate_synthesis(synthesis, events)   # safety net — CV labels override synthesis
         save_video_summary(video_id, synthesis)
-        print(f"  Gemini: summary saved (intent={synthesis.get('intent', [])}, risk={synthesis.get('risk_level', '?')})")
+        logger.info(f"  Gemini: summary saved (intent={synthesis.get('intent', [])}, risk={synthesis.get('risk_level', '?')})")
     except Exception as e:
-        print(f"  Gemini: synthesis failed ({e})")
+        logger.error(f"  Gemini: synthesis failed ({e})")
 
     # ── 4. Supermemory — Cross-Video Intelligence ─────────────────────────────
     try:
@@ -166,17 +175,17 @@ def ingest_results(events_json_path: str, delete_json: bool = False) -> None:
             duration_s=data.get("duration_s", 0),
         )
     except Exception as e:
-        print(f"  Supermemory: skipped ({e})")
+        logger.warning(f"  Supermemory: skipped ({e})")
 
     # ── 5. Cleanup ────────────────────────────────────────────────────────────
     if delete_json:
         try:
             os.remove(path)
-            print(f"  Cleanup: deleted {path.name}")
+            logger.info(f"  Cleanup: deleted {path.name}")
         except Exception:
             pass
 
-    print(f"Ingest complete: {len(events)} events, {len(alerts)} alerts")
+    logger.info(f"Ingest complete: {len(events)} events, {len(alerts)} alerts")
 
 
 if __name__ == "__main__":
