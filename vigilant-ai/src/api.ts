@@ -56,7 +56,14 @@ export interface InsightsData {
   video_id: string;
   event_types: Record<string, number>;
   alert_stages: Record<string, number>;
-  timeline: Array<{ start: number; end: number; label: string; alert_stage: string; people: number }>;
+  timeline: Array<{
+    start: number;
+    end: number;
+    label: string;
+    alert_stage: string;
+    alert_score?: number;
+    people: number;
+  }>;
   total_events: number;
   total_alerts: number;
 }

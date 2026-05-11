@@ -640,6 +640,7 @@ def video_insights(video_id: str):
             "end": e.get("end", 0),
             "label": label,
             "alert_stage": e.get("alert", {}).get("stage", "none") if isinstance(e.get("alert"), dict) else "none",
+            "alert_score": e.get("alert", {}).get("score", 0) if isinstance(e.get("alert"), dict) else 0,
             "people": e.get("detections", {}).get("people_count", 0) if isinstance(e.get("detections"), dict) else 0,
         })
 

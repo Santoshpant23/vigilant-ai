@@ -970,6 +970,106 @@ function InsightsPanel({ videoId }: { videoId: string }) {
                     <span>{fmt(Math.max(...data.timeline.map(t => t.end), 0))}</span>
                 </div>
             </div>
+
+            {/* Alert-score sparkline */}
+            <AlertScoreSparkline timeline={data.timeline} />
+        </div>
+    )
+}
+
+
+// ─── AlertScoreSparkline ───────────────────────────────────────────────────
+// Pure SVG (no chart library) — shows alert_score over time as a filled
+// area, with dotted threshold lines for Stage B (0.45) and Stage C (0.70).
+// Hovering a clip dot reveals the timestamp + score + label.
+
+function AlertScoreSparkline({ timeline }: {
+    timeline: Array<{ start: number; end: number; label: string; alert_stage: string; alert_score?: number; people: number }>
+}) {
+    if (!timeline.length) return null
+
+    const width = 800   // viewBox width — SVG scales to container
+    const height = 140
+    const padL = 24, padR = 12, padT = 12, padB = 22
+    const plotW = width - padL - padR
+    const plotH = height - padT - padB
+
+    const maxEnd = Math.max(...timeline.map(t => t.end), 1)
+    const pts = timeline
+        .map(t => ({
+            x: padL + ((t.start + t.end) / 2 / maxEnd) * plotW,
+            y: padT + (1 - Math.min((t.alert_score ?? 0), 1)) * plotH,
+            score: t.alert_score ?? 0,
+            stage: t.alert_stage,
+            start: t.start,
+            end: t.end,
+            label: t.label,
+        }))
+        .sort((a, b) => a.x - b.x)
+
+    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ')
+    const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${padT + plotH} L ${pts[0].x.toFixed(1)} ${padT + plotH} Z`
+
+    // Threshold y-coords (Stage B/C from settings — using defaults here)
+    const yAt = (score: number) => padT + (1 - score) * plotH
+    const yB = yAt(0.45)
+    const yC = yAt(0.70)
+
+    return (
+        <div className="bg-white border border-gray-200 rounded-xl p-4 shadow-sm">
+            <div className="flex items-center justify-between mb-3">
+                <h3 className="text-[10px] font-semibold text-gray-400 uppercase tracking-widest">
+                    Alert Score Timeline
+                </h3>
+                <div className="flex items-center gap-3 text-[10px] text-gray-400">
+                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-amber-400"/>A</span>
+                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-orange-400"/>B</span>
+                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-red-500"/>C</span>
+                </div>
+            </div>
+            <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-32" preserveAspectRatio="none">
+                <defs>
+                    <linearGradient id="alertFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%"   stopColor="#ef4444" stopOpacity="0.25" />
+                        <stop offset="100%" stopColor="#ef4444" stopOpacity="0" />
+                    </linearGradient>
+                </defs>
+
+                {/* Y-axis ticks */}
+                {[0, 0.5, 1].map(v => (
+                    <g key={v}>
+                        <line x1={padL} y1={yAt(v)} x2={width - padR} y2={yAt(v)} stroke="#f3f4f6" strokeWidth={1} />
+                        <text x={padL - 4} y={yAt(v) + 3} fontSize={9} fill="#9ca3af" textAnchor="end">{v.toFixed(1)}</text>
+                    </g>
+                ))}
+
+                {/* Stage B + C threshold lines */}
+                <line x1={padL} y1={yB} x2={width - padR} y2={yB} stroke="#fb923c" strokeWidth={1} strokeDasharray="3 3" opacity={0.5} />
+                <line x1={padL} y1={yC} x2={width - padR} y2={yC} stroke="#ef4444" strokeWidth={1} strokeDasharray="3 3" opacity={0.5} />
+
+                {/* Area fill + line */}
+                <path d={areaPath} fill="url(#alertFill)" />
+                <path d={linePath} fill="none" stroke="#6366f1" strokeWidth={1.5} strokeLinejoin="round" />
+
+                {/* Per-clip dots, color-coded by stage */}
+                {pts.map((p, i) => {
+                    const fill =
+                        p.stage === 'C' ? '#ef4444' :
+                        p.stage === 'B' ? '#fb923c' :
+                        p.stage === 'A' ? '#f59e0b' : '#a5b4fc'
+                    return (
+                        <g key={i}>
+                            <circle cx={p.x} cy={p.y} r={p.stage !== 'none' ? 3 : 2} fill={fill}>
+                                <title>{`${fmt(p.start)}–${fmt(p.end)} · ${p.label} · score ${p.score.toFixed(2)}`}</title>
+                            </circle>
+                        </g>
+                    )
+                })}
+
+                {/* X-axis time labels */}
+                <text x={padL} y={height - 6} fontSize={9} fill="#9ca3af">0:00</text>
+                <text x={width - padR} y={height - 6} fontSize={9} fill="#9ca3af" textAnchor="end">{fmt(maxEnd)}</text>
+            </svg>
         </div>
     )
 }
