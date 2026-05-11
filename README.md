@@ -328,6 +328,7 @@ CI runs all of the above on every push — see `.github/workflows/ci.yml`. Detai
 | `POST` | `/api/upload` | Upload a video file and start processing |
 | `GET` | `/api/upload/status/{id}` | Poll processing status |
 | `GET` | `/api/videos` | List all processed videos |
+| `DELETE` | `/api/videos/{id}` | Hard-delete a video (SQLite + VectorAI + Supermemory) |
 | `GET` | `/api/videos/{id}/alerts` | Get all alerts for a video |
 | `GET` | `/api/videos/{id}/events` | Get all events for a video |
 | `GET` | `/api/videos/{id}/summary` | Get AI synthesis (risk, intent, key moments) |
@@ -335,14 +336,17 @@ CI runs all of the above on every push — see `.github/workflows/ci.yml`. Detai
 | `GET` | `/api/videos/{id}/report` | Download incident report (TXT or PDF) |
 | `GET` | `/api/videos/{id}/events.csv` | Download events as CSV |
 | `GET` | `/api/videos/{id}/alerts.csv` | Download alerts as CSV |
-| `GET` | `/api/clips/{clip_id}/similar` | Find visually-similar clips across all videos (CLIP cosine KNN) |
+| `GET` | `/api/clips/{clip_id}/similar` | Find visually-similar clips (cross-video CLIP cosine KNN) |
 | `GET` | `/api/chat/stream` | SSE chat stream (CLIP search + Gemini narration) |
 | `GET` | `/api/chat/history/{id}` | Get chat history for a video |
 | `POST` | `/api/memory/query` | Cross-video Supermemory intelligence query |
 | `GET` | `/api/health/live` | k8s liveness probe |
 | `GET` | `/api/health/ready` | k8s readiness probe (deps reachable) |
+| `GET` | `/metrics` | Prometheus text-format scrape endpoint |
 | `GET` | `/api/benchmarks/modal` | Live Modal GPU compute metrics |
 | `GET` | `/api/benchmarks/vectorai` | Live VectorAI search latency metrics |
+
+Every request gets an `X-Request-ID` (preserved if the client sends one) and is logged with its duration. Set `LOG_FORMAT=json` for production-ready structured logs.
 
 ---
 
