@@ -242,31 +242,50 @@ def search_by_vector(
 def search_similar_to_event(
     clip_id: str,
     top_k: int = DEFAULT_TOP_K,
+    cross_video: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     'Find similar events' — given a clip_id, find the most similar events.
     Retrieves the stored vector by ID then searches for nearest neighbours.
+
+    cross_video=True returns matches from any video (default — strongest
+    'wow' for cross-video pattern discovery). Set to False if you ever
+    want to restrict to the same video as the source clip.
     """
     from cortex import CortexClient
+    from services.timeouts import with_deadline
 
     vec_id = _stable_vec_id(clip_id)
     with CortexClient(_host()) as client:
-        record = client.get(COLLECTION_NAME, vec_id)
+        record = with_deadline(_VECTORAI_SEARCH_TIMEOUT_S, client.get, COLLECTION_NAME, vec_id)
         if record is None:
             return []
-        # Exclude itself from results
-        candidates = client.search(COLLECTION_NAME, record.vector, top_k=top_k + 1)
-        return [
+        source_video_id = record.payload.get("video_id") if record.payload else None
+        # Exclude the source clip itself from results.
+        candidates = with_deadline(
+            _VECTORAI_SEARCH_TIMEOUT_S,
+            client.search,
+            COLLECTION_NAME, record.vector, top_k=top_k + 1,
+        )
+        results = [
             {
-                "clip_id":    r.payload.get("clip_id"),
-                "start":      r.payload.get("start"),
-                "end":        r.payload.get("end"),
-                "caption":    r.payload.get("caption"),
-                "similarity": round(float(r.score), 4),
+                "clip_id":      r.payload.get("clip_id"),
+                "video_id":     r.payload.get("video_id"),
+                "video_source": r.payload.get("video_source"),
+                "start":        r.payload.get("start"),
+                "end":          r.payload.get("end"),
+                "caption":      r.payload.get("caption"),
+                "alert_stage":  r.payload.get("alert_stage"),
+                "alert_score":  r.payload.get("alert_score"),
+                "similarity":   round(float(r.score), 4),
             }
             for r in candidates
-            if r.payload.get("clip_id") != clip_id   # exclude self
-        ][:top_k]
+            if r.payload is not None
+            and r.payload.get("clip_id") != clip_id   # exclude self
+        ]
+        if not cross_video and source_video_id:
+            results = [r for r in results if r.get("video_id") == source_video_id]
+        return results[:top_k]
 
 
 # ─── Stats ────────────────────────────────────────────────────────────────────

@@ -98,3 +98,82 @@ class TestHealthEndpoints:
         assert "deps" in body
         assert "sqlite" in body["deps"]
         assert "gemini" in body["deps"]
+
+
+class TestSimilarClipsEndpoint:
+    def test_soft_fails_when_vectordb_unreachable(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        """If the underlying search throws (Cortex down, missing clip, etc.),
+        the endpoint returns 200 with an empty list rather than a 500 — keeps
+        the UI usable in degraded mode."""
+        def _boom(*args, **kwargs):
+            raise RuntimeError("cortex unreachable")
+        import services.vectordb as vdb
+        monkeypatch.setattr(vdb, "search_similar_to_event", _boom)
+
+        r = client.get("/api/clips/some_clip/similar")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["count"] == 0
+        assert body["matches"] == []
+        assert "error" in body
+
+    def test_returns_matches_from_vectordb(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        fake = [
+            {"clip_id": "c01_w0001", "video_id": "other_mp4", "similarity": 0.91, "caption": "fight scene"},
+            {"clip_id": "c02_w0005", "video_id": "other2_mp4", "similarity": 0.87, "caption": "altercation"},
+        ]
+        import services.vectordb as vdb
+        monkeypatch.setattr(vdb, "search_similar_to_event", lambda **k: fake)
+
+        r = client.get("/api/clips/c00_w0003/similar?top_k=5&cross_video=true")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["clip_id"] == "c00_w0003"
+        assert body["count"] == 2
+        assert body["matches"][0]["clip_id"] == "c01_w0001"
+        assert body["cross_video"] is True
+
+    def test_top_k_bounds_enforced(self, client: TestClient):
+        # FastAPI Query(le=50) should reject top_k > 50
+        r = client.get("/api/clips/c00/similar?top_k=999")
+        assert r.status_code == 422
+        r = client.get("/api/clips/c00/similar?top_k=0")
+        assert r.status_code == 422
+
+
+class TestCsvExportHelpers:
+    def test_events_to_csv_shape(self, sample_events):
+        from api.main import _events_to_csv
+        out = _events_to_csv(sample_events)
+        lines = out.strip().splitlines()
+        assert len(lines) == 1 + len(sample_events)   # header + rows
+        header = lines[0]
+        for col in ("clip_id", "alert_stage", "alert_score", "caption", "tags"):
+            assert col in header
+
+    def test_events_to_csv_strips_newlines_in_captions(self):
+        from api.main import _events_to_csv
+        msg = "two\npeople\nwalking"
+        e = [{"clip_id": "c", "caption": msg, "tags": []}]
+        out = _events_to_csv(e)
+        # Caption value must not contain raw newlines (would corrupt the row)
+        # We replace them with spaces in the helper.
+        body = out.splitlines()[1]
+        assert "two people walking" in body
+
+    def test_events_to_csv_handles_missing_keys(self):
+        from api.main import _events_to_csv
+        # An event with no event/alert/detections sub-dicts at all
+        out = _events_to_csv([{"clip_id": "x"}])
+        assert out.count("\n") == 2  # header + 1 row + trailing newline
+
+    def test_events_to_csv_handles_none_nested(self):
+        from api.main import _events_to_csv
+        # Explicitly-None nested fields used to break .get() chains
+        e = [{"clip_id": "x", "event": None, "alert": None, "detections": None, "tags": None}]
+        out = _events_to_csv(e)
+        assert "x," in out

@@ -394,6 +394,82 @@ def video_events(video_id: str, limit: int = Query(100, le=500)):
     return {"video_id": video_id, "count": len(events), "events": events}
 
 
+def _events_to_csv(events: List[Dict[str, Any]]) -> str:
+    """Render an event list as CSV. Picks flat-friendly columns; nested JSON
+    gets stringified into the 'tags' / 'caption' fields only."""
+    import csv, io
+    cols = [
+        "clip_id", "video_source", "start", "end", "duration",
+        "event_label", "event_confidence",
+        "alert_stage", "alert_score", "alert_reason",
+        "people_count", "vehicle_count", "peak_motion", "contact_score",
+        "caption", "tags",
+    ]
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(cols)
+    for e in events:
+        ev = e.get("event") or {}
+        al = e.get("alert") or {}
+        det = e.get("detections") or {}
+        tags = e.get("tags") or []
+        if not isinstance(ev, dict):  ev = {}
+        if not isinstance(al, dict):  al = {}
+        if not isinstance(det, dict): det = {}
+        w.writerow([
+            e.get("clip_id", ""),
+            e.get("video_source", ""),
+            e.get("start", ""),
+            e.get("end", ""),
+            e.get("duration", ""),
+            ev.get("label", ""),
+            ev.get("confidence", ""),
+            al.get("stage", "none"),
+            al.get("score", ""),
+            al.get("reason", ""),
+            det.get("people_count", ""),
+            det.get("vehicle_count", ""),
+            det.get("peak_motion", ""),
+            det.get("contact_score", ""),
+            (e.get("caption") or "").replace("\n", " ").strip(),
+            "|".join(t for t in tags if isinstance(t, str)),
+        ])
+    return buf.getvalue()
+
+
+@app.get("/api/videos/{video_id}/events.csv")
+def video_events_csv(video_id: str, limit: int = Query(500, le=2000)):
+    """Download events as a CSV file. Higher default limit than the JSON
+    endpoint (500) — analysts usually want everything for spreadsheet work."""
+    from services.db import get_events
+    events = get_events(video_id=video_id, limit=limit)
+    csv_text = _events_to_csv(events)
+    return Response(
+        content=csv_text,
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f"attachment; filename=events_{video_id}.csv",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.get("/api/videos/{video_id}/alerts.csv")
+def video_alerts_csv(video_id: str, top_k: int = Query(200, le=1000)):
+    """Download alerts (Stage A/B/C only) as a CSV file."""
+    from services.db import get_alerts
+    alerts = get_alerts(video_id=video_id, top_k=top_k)
+    csv_text = _events_to_csv(alerts)
+    return Response(
+        content=csv_text,
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f"attachment; filename=alerts_{video_id}.csv",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.get("/api/videos/{video_id}/alerts")
 def video_alerts(video_id: str, top_k: int = Query(50, le=200)):
     from services.db import get_alerts
@@ -580,6 +656,38 @@ def get_event(clip_id: str):
     if not event:
         raise HTTPException(404, f"Event '{clip_id}' not found")
     return {"event": event}
+
+
+@app.get("/api/clips/{clip_id}/similar")
+def similar_clips(
+    clip_id: str,
+    top_k: int = Query(10, ge=1, le=50),
+    cross_video: bool = Query(True),
+):
+    """Find clips visually similar to {clip_id}, optionally across all videos.
+
+    Returns the top-k nearest neighbours by CLIP cosine similarity. The
+    source clip is excluded from results. If cross_video=false, restricts
+    to the same video as the source.
+    """
+    from services.vectordb import search_similar_to_event
+    try:
+        matches = search_similar_to_event(
+            clip_id=clip_id,
+            top_k=top_k,
+            cross_video=cross_video,
+        )
+    except Exception as e:
+        logger.warning("similar_clips lookup failed for %s: %s", clip_id, e)
+        # Soft-fail: 200 with empty list so the frontend can render "no matches"
+        # rather than choke the user with a 500.
+        return {"clip_id": clip_id, "count": 0, "matches": [], "error": str(e)[:200]}
+    return {
+        "clip_id":     clip_id,
+        "cross_video": cross_video,
+        "count":       len(matches),
+        "matches":     matches,
+    }
 
 
 # ─── Alerts (global) ─────────────────────────────────────────────────────────
