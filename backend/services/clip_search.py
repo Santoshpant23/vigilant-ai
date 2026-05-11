@@ -204,8 +204,9 @@ def hybrid_search(
     """
     from concurrent.futures import ThreadPoolExecutor
     from services.tracing import tracer
+    from services.metrics import SEARCH_SECONDS
 
-    with tracer.start_as_current_span("clip.search.hybrid") as span:
+    with tracer.start_as_current_span("clip.search.hybrid") as span, SEARCH_SECONDS.time():
         span.set_attribute("query.len", len(query))
         span.set_attribute("video_id", video_id or "")
         span.set_attribute("top_k", top_k)

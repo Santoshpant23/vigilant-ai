@@ -179,6 +179,59 @@ class TestCsvExportHelpers:
         assert "x," in out
 
 
+class TestMetricsEndpoint:
+    def test_metrics_emits_prometheus_text(self, client: TestClient):
+        r = client.get("/metrics")
+        assert r.status_code == 200
+        body = r.text
+        # Standard Prometheus exposition format markers
+        assert "# HELP" in body
+        assert "# TYPE" in body
+        # Our custom metrics show up
+        assert "http_requests_total" in body
+        assert "vigilant_uploads_total" in body
+        assert "vigilant_alerts_emitted_total" in body
+
+    def test_metrics_is_unauthenticated(self, client: TestClient, monkeypatch):
+        """Even when VIGILANT_API_KEY is set, /metrics stays public (it's
+        in _PUBLIC_PATH_PREFIXES). Otherwise scrapers couldn't poll."""
+        monkeypatch.setenv("VIGILANT_API_KEY", "topsecret")
+        from services.config import reload_settings
+        reload_settings()
+        r = client.get("/metrics")
+        assert r.status_code == 200
+
+    def test_request_id_header_round_trips(self, client: TestClient):
+        """Client-supplied X-Request-ID echoes back; if absent we generate one."""
+        r = client.get("/api/health", headers={"X-Request-ID": "deadbeef"})
+        assert r.headers.get("X-Request-ID") == "deadbeef"
+
+        r2 = client.get("/api/health")
+        rid = r2.headers.get("X-Request-ID")
+        assert rid and len(rid) >= 8
+
+    def test_chat_counter_increments(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Hit /api/chat with the heavy parts (CLIP + Gemini) stubbed and
+        observe the counter delta in /metrics."""
+        import services.clip_search as cs
+        import services.gemini_synthesis as gs
+        import services.db as db
+        monkeypatch.setattr(cs, "hybrid_search", lambda **k: [])
+        monkeypatch.setattr(gs, "chat_answer", lambda **k: "stubbed answer")
+        monkeypatch.setattr(db, "get_video_summary", lambda _: None)
+        monkeypatch.setattr(db, "save_chat_message", lambda *a, **k: 1)
+
+        # Read counter value before
+        from services.metrics import CHAT_REQUESTS
+        before = CHAT_REQUESTS.labels(mode="sync")._value.get()
+        r = client.post("/api/chat", json={"query": "test", "video_id": None})
+        assert r.status_code == 200
+        after = CHAT_REQUESTS.labels(mode="sync")._value.get()
+        assert after == before + 1
+
+
 class TestDeleteVideoEndpoint:
     def test_returns_404_for_missing_video(self, client: TestClient):
         r = client.delete("/api/videos/never_uploaded")

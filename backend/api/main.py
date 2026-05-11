@@ -37,17 +37,71 @@ except ImportError:
     pass
 from pathlib import Path
 from contextlib import asynccontextmanager
+import uuid
 from fastapi import FastAPI, Query, HTTPException, UploadFile, File, BackgroundTasks, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, Response
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional, AsyncIterator
+from starlette.middleware.base import BaseHTTPMiddleware
 from slowapi.errors import RateLimitExceeded
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.middleware import SlowAPIMiddleware
 
 from services.config import settings
+from services import metrics as _metrics
 from api.deps import limiter, require_api_key
+
+
+# ─── Request observability middleware ───────────────────────────────────────
+class RequestObservabilityMiddleware(BaseHTTPMiddleware):
+    """Per-request bookkeeping:
+      • Generates (or preserves) an X-Request-ID and echoes it back to the
+        client so they can correlate with logs.
+      • Times the full request and records http_request_duration_seconds.
+      • Increments http_requests_total{method,route,status}.
+      • Logs one structured line per request at INFO with the duration."""
+
+    async def dispatch(self, request: Request, call_next):
+        import time as _t
+        req_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
+        # Stash on request.state so handlers can include it in their own logs.
+        request.state.request_id = req_id
+        start = _t.perf_counter()
+
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+        except Exception:
+            # Re-raise after recording — FastAPI's own exception handler will
+            # turn this into a 500.
+            elapsed = _t.perf_counter() - start
+            _metrics.HTTP_REQUESTS.labels(
+                method=request.method, route=request.url.path, status="500"
+            ).inc()
+            _metrics.HTTP_DURATION.labels(
+                method=request.method, route=request.url.path
+            ).observe(elapsed)
+            raise
+
+        elapsed = _t.perf_counter() - start
+        response.headers["X-Request-ID"] = req_id
+        # Bucket the path so we don't blow up cardinality on path params.
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", request.url.path)
+        _metrics.HTTP_REQUESTS.labels(
+            method=request.method, route=route_path, status=str(status_code)
+        ).inc()
+        _metrics.HTTP_DURATION.labels(method=request.method, route=route_path).observe(elapsed)
+
+        # Quiet noisy health probes — they'd dominate logs otherwise.
+        if not request.url.path.startswith("/api/health"):
+            logger.info(
+                "%s %s -> %d in %.3fs",
+                request.method, request.url.path, status_code, elapsed,
+                extra={"request_id": req_id, "duration_s": round(elapsed, 4)},
+            )
+        return response
 
 
 # ─── App Setup ────────────────────────────────────────────────────────────────
@@ -91,13 +145,16 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
-app.add_middleware(
-    CORSMiddleware,
+# Observability middleware runs OUTERMOST so it sees the actual response status
+# (incl. rate-limit 429s and auth 401s). Starlette runs middlewares in
+# reverse-add order, so this one needs to be added last.
+app.add_middleware(CORSMiddleware,
     allow_origins=settings.cors_origins_list(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RequestObservabilityMiddleware)
 
 UPLOAD_DIR = settings.upload_dir
 RESULTS_DIR = settings.results_dir
@@ -201,6 +258,16 @@ def health(request: Request):
     return {"status": "ok", "service": "sentinel-stream", "version": app.version}
 
 
+@app.get("/metrics")
+@limiter.exempt
+def metrics(request: Request):
+    """Prometheus text-format scrape endpoint. Exempt from rate limiting and
+    API-key auth (via the public-prefix check in api/deps.require_api_key —
+    we add /metrics there too)."""
+    body, content_type = _metrics.render()
+    return Response(content=body, media_type=content_type)
+
+
 @app.get("/api/health/live")
 @limiter.exempt
 def health_live(request: Request):
@@ -280,6 +347,7 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
             _cleanup(file_path)
             _set_job(video_id, {"status": "done", "progress": 100, "error": None,
                                 "message": "No active scenes detected"})
+            _metrics.UPLOADS.labels(result="done").inc()
             return
 
         t_gpu_start = time.time()
@@ -294,6 +362,11 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
 
         # Step 3: Save results + ingest (SQLite + VectorAI + Gemini)
         alerts = [e for e in events if e["alert"]["stage"] != "none"]
+        # Record per-stage alert counts in Prometheus
+        for _ev in alerts:
+            _stage = _ev["alert"]["stage"]
+            if _stage in ("A", "B", "C"):
+                _metrics.ALERTS_EMITTED.labels(stage=_stage).inc()
         total_time_s = time.time() - t_start
         events_path = RESULTS_DIR / f"{video_id}_events.json"
         with open(events_path, "w") as f:
@@ -317,12 +390,14 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
 
         _cleanup(file_path)
         _set_job(video_id, {"status": "done", "progress": 100, "error": None})
+        _metrics.UPLOADS.labels(result="done").inc()
         logger.info(f"[upload] Complete '{video_name}' in {total_time_s:.1f}s")
 
     except Exception as e:
         traceback.print_exc()
         _set_job(video_id, {"status": "error", "progress": 0, "error": str(e)})
         _cleanup(file_path)
+        _metrics.UPLOADS.labels(result="error").inc()
 
 
 @app.post("/api/upload")
@@ -586,6 +661,7 @@ def chat_search(req: ChatRequest):
     RAG chat: retrieve relevant events → Gemini synthesizes conversational answer.
     Also persists chat history per video.
     """
+    _metrics.CHAT_REQUESTS.labels(mode="sync").inc()
     from services.clip_search import hybrid_search
     from services.gemini_synthesis import chat_answer
     from services.db import get_video_summary, save_chat_message
@@ -632,6 +708,7 @@ async def chat_stream(req: ChatRequest):
     Streaming RAG chat via Server-Sent Events.
     Returns text/event-stream with 'data: <chunk>\n\n' format.
     """
+    _metrics.CHAT_REQUESTS.labels(mode="stream").inc()
     from services.clip_search import hybrid_search
     from services.gemini_synthesis import chat_answer_stream
     from services.db import get_video_summary, save_chat_message

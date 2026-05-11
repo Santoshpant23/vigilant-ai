@@ -36,7 +36,7 @@ limiter = Limiter(
 
 # ─── API key auth ───────────────────────────────────────────────────────────
 
-_PUBLIC_PATH_PREFIXES = ("/api/health", "/docs", "/redoc", "/openapi.json")
+_PUBLIC_PATH_PREFIXES = ("/api/health", "/metrics", "/docs", "/redoc", "/openapi.json")
 
 
 def require_api_key(request: Request) -> None:
