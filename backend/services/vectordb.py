@@ -288,6 +288,47 @@ def search_similar_to_event(
         return results[:top_k]
 
 
+# ─── Delete ───────────────────────────────────────────────────────────────────
+
+def delete_clips(clip_ids: List[str]) -> int:
+    """Best-effort batch-delete by clip_id. Returns the count attempted.
+
+    The cortex client API surface for delete varies across versions; we try
+    a few names and fall back to a per-id loop if none match.
+    """
+    if not clip_ids:
+        return 0
+    from cortex import CortexClient
+    from services.timeouts import with_deadline
+
+    ids = [_stable_vec_id(cid) for cid in clip_ids]
+
+    with CortexClient(_host()) as client:
+        # Try the canonical bulk-delete name first.
+        for method_name in ("batch_delete", "delete_many", "delete_batch"):
+            fn = getattr(client, method_name, None)
+            if callable(fn):
+                try:
+                    with_deadline(_VECTORAI_UPSERT_TIMEOUT_S, fn, COLLECTION_NAME, ids)
+                    return len(ids)
+                except Exception as exc:
+                    logger.warning("vectordb.%s failed: %s — trying next", method_name, exc)
+
+        # Fall back to single-id delete.
+        delete_one = getattr(client, "delete", None)
+        if not callable(delete_one):
+            logger.warning("cortex client has no delete method — skipping VectorAI cleanup")
+            return 0
+        deleted = 0
+        for vec_id in ids:
+            try:
+                with_deadline(_VECTORAI_SEARCH_TIMEOUT_S, delete_one, COLLECTION_NAME, vec_id)
+                deleted += 1
+            except Exception as exc:
+                logger.warning("vectordb.delete(%d) failed: %s", vec_id, exc)
+        return deleted
+
+
 # ─── Stats ────────────────────────────────────────────────────────────────────
 
 def collection_stats() -> Dict[str, Any]:

@@ -128,3 +128,42 @@ def test_utc_now_iso_is_z_suffixed():
     assert s.endswith("Z")
     # Looks like an ISO timestamp
     assert "T" in s and len(s) > 19
+
+
+def test_delete_video_purges_all_dependent_rows(empty_db, sample_events: List[Dict]):
+    """delete_video removes from videos, events, tracks, video_summaries,
+    chat_messages — and reports correct counts."""
+    db.insert_video("test_mp4", "test.mp4", 40.0, 3, 2, 1.0, "L4")
+    db.insert_events("test_mp4", sample_events)
+    db.save_video_summary("test_mp4", {"summary": "x", "risk_level": "low"})
+    db.save_chat_message("test_mp4", "user", "what happened?")
+    db.save_chat_message("test_mp4", "assistant", "fine")
+
+    # Sanity — everything's there
+    assert len(db.get_events(video_id="test_mp4")) == 3
+    assert db.get_video_summary("test_mp4") is not None
+    assert len(db.get_chat_history("test_mp4")) == 2
+
+    counts = db.delete_video("test_mp4")
+    assert counts == {
+        "videos": 1, "events": 3, "video_summaries": 1, "chat_messages": 2,
+    }
+
+    # Verify the rows are actually gone
+    assert db.get_events(video_id="test_mp4") == []
+    assert db.get_video_summary("test_mp4") is None
+    assert db.get_chat_history("test_mp4") == []
+    assert all(v["id"] != "test_mp4" for v in db.list_videos())
+
+
+def test_delete_video_noop_on_missing(empty_db):
+    counts = db.delete_video("never_existed")
+    assert counts == {"videos": 0, "events": 0, "video_summaries": 0, "chat_messages": 0}
+
+
+def test_get_event_clip_ids(empty_db, sample_events: List[Dict]):
+    db.insert_video("test_mp4", "test.mp4", 40.0, 3, 2, 1.0, "L4")
+    db.insert_events("test_mp4", sample_events)
+    clip_ids = db.get_event_clip_ids("test_mp4")
+    assert set(clip_ids) == {"c00_w0001", "c00_w0002", "c00_w0003"}
+    assert db.get_event_clip_ids("nonexistent") == []

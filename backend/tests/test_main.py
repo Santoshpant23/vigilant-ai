@@ -177,3 +177,58 @@ class TestCsvExportHelpers:
         e = [{"clip_id": "x", "event": None, "alert": None, "detections": None, "tags": None}]
         out = _events_to_csv(e)
         assert "x," in out
+
+
+class TestDeleteVideoEndpoint:
+    def test_returns_404_for_missing_video(self, client: TestClient):
+        r = client.delete("/api/videos/never_uploaded")
+        assert r.status_code == 404
+
+    def test_succeeds_with_minimal_data(
+        self, client: TestClient, sample_events, monkeypatch: pytest.MonkeyPatch
+    ):
+        # Seed DB
+        from services import db
+        db.insert_video("delete_me_mp4", "delete_me.mp4", 40.0, 3, 2, 1.0, "L4")
+        db.insert_events("delete_me_mp4", sample_events)
+
+        # Stub out VectorAI + Supermemory so the test stays hermetic
+        import services.vectordb as vdb
+        import services.supermemory_client as sm
+        monkeypatch.setattr(vdb, "delete_clips", lambda ids: len(ids))
+        monkeypatch.setattr(sm, "delete_video_intelligence", lambda _: {"ok": True, "stubbed": True})
+
+        r = client.delete("/api/videos/delete_me_mp4")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["video_id"] == "delete_me_mp4"
+        assert body["sqlite"]["events"] == 3
+        assert body["sqlite"]["videos"] == 1
+        assert body["vectorai"]["attempted"] == 3
+        assert body["vectorai"]["deleted"] == 3
+        assert body["supermemory"]["stubbed"] is True
+
+        # And the rows are really gone
+        assert db.get_events(video_id="delete_me_mp4") == []
+
+    def test_succeeds_when_vectorai_is_down(
+        self, client: TestClient, sample_events, monkeypatch: pytest.MonkeyPatch
+    ):
+        """If VectorAI raises, the SQLite delete still completes."""
+        from services import db
+        db.insert_video("downvid_mp4", "downvid.mp4", 40.0, 3, 0, 1.0, "L4")
+        db.insert_events("downvid_mp4", sample_events)
+
+        import services.vectordb as vdb
+        import services.supermemory_client as sm
+        def _boom(*a, **kw):
+            raise RuntimeError("cortex unreachable")
+        monkeypatch.setattr(vdb, "delete_clips", _boom)
+        monkeypatch.setattr(sm, "delete_video_intelligence", lambda _: {"ok": True})
+
+        r = client.delete("/api/videos/downvid_mp4")
+        assert r.status_code == 200
+        # SQLite cleaned, VectorAI count = 0 (failure tolerated)
+        assert r.json()["sqlite"]["videos"] == 1
+        assert r.json()["vectorai"]["deleted"] == 0
+        assert db.get_events(video_id="downvid_mp4") == []

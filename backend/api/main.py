@@ -385,6 +385,54 @@ def video_info(video_id: str):
     raise HTTPException(404, f"Video '{video_id}' not found")
 
 
+@app.delete("/api/videos/{video_id}")
+def delete_video(video_id: str):
+    """Hard-delete a video and all dependent data.
+
+    Best-effort across three backends: SQLite (authoritative), VectorAI
+    (CLIP embeddings), Supermemory (cross-video memory). If VectorAI or
+    Supermemory is down, the SQLite delete still succeeds and we report
+    what got cleaned. Idempotent — deleting a missing video is a no-op 404.
+    """
+    from services.db import delete_video as db_delete, get_event_clip_ids, list_videos as db_list
+
+    existing = [v for v in db_list() if v["id"] == video_id]
+    if not existing:
+        raise HTTPException(404, f"Video '{video_id}' not found")
+
+    # Snapshot clip_ids BEFORE the SQLite delete so we can purge VectorAI.
+    clip_ids = get_event_clip_ids(video_id)
+
+    sqlite_counts = db_delete(video_id)
+    logger.info("Deleted '%s' from SQLite: %s", video_id, sqlite_counts)
+
+    vectorai_deleted: int = 0
+    try:
+        from services.vectordb import delete_clips
+        vectorai_deleted = delete_clips(clip_ids)
+        logger.info("Deleted %d VectorAI entries for '%s'", vectorai_deleted, video_id)
+    except Exception as exc:
+        logger.warning("VectorAI delete failed for '%s': %s", video_id, exc)
+
+    supermemory_result: Dict[str, Any] = {}
+    try:
+        from services.supermemory_client import delete_video_intelligence
+        supermemory_result = delete_video_intelligence(video_id)
+    except Exception as exc:
+        logger.warning("Supermemory delete failed for '%s': %s", video_id, exc)
+        supermemory_result = {"ok": False, "error": str(exc)[:200]}
+
+    # Drop any in-memory job tracking too.
+    _jobs.pop(video_id, None)
+
+    return {
+        "video_id":    video_id,
+        "sqlite":      sqlite_counts,
+        "vectorai":    {"deleted": vectorai_deleted, "attempted": len(clip_ids)},
+        "supermemory": supermemory_result,
+    }
+
+
 # ─── Per-Video: Events, Alerts, Summary ───────────────────────────────────────
 
 @app.get("/api/videos/{video_id}/events")

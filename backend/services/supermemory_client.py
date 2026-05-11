@@ -118,6 +118,35 @@ TOP ALERT CAPTIONS:
 """
 
 
+def delete_video_intelligence(video_id: str) -> Dict[str, Any]:
+    """Best-effort: ask Supermemory to remove every doc tagged with this
+    video. Supermemory's REST surface for delete-by-tag varies; we try the
+    documented paths and report what happened."""
+    if not _is_configured():
+        return {"ok": False, "reason": "not configured"}
+
+    import httpx
+    tag = f"video:{video_id}"
+    results: Dict[str, Any] = {"tag": tag}
+
+    # Try the documented v3 'delete by containerTag' endpoint.
+    try:
+        resp = httpx.delete(
+            f"{_base_url()}/v3/documents",
+            headers=_headers(),
+            params={"containerTag": tag},
+            timeout=15,
+        )
+        results["status_code"] = resp.status_code
+        results["ok"] = 200 <= resp.status_code < 300
+        return results
+    except Exception as exc:
+        logger.warning("Supermemory delete failed for %s: %s", tag, exc)
+        results["ok"] = False
+        results["error"] = str(exc)[:200]
+        return results
+
+
 def store_video_intelligence(
     video_id: str,
     video_name: str,

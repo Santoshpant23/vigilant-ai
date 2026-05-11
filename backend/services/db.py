@@ -366,6 +366,57 @@ def get_event_by_id(clip_id: str) -> Optional[Dict]:
     return json.loads(row["raw_json"]) if row else None
 
 
+def get_event_clip_ids(video_id: str) -> List[str]:
+    """All clip_ids for a video. Used by deletion to enumerate VectorAI keys."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT clip_id FROM events WHERE video_id = ?", (video_id,)
+        ).fetchall()
+    return [r["clip_id"] for r in rows]
+
+
+def delete_video(video_id: str) -> Dict[str, int]:
+    """Hard-delete a video and all its dependent rows. Returns the count of
+    rows removed from each table so the caller can verify + report.
+
+    Transaction-wraps everything so a mid-delete crash doesn't leave half-
+    populated state."""
+    with get_conn() as conn:
+        # Read counts first so we can return them after DELETE wipes the rows.
+        clip_ids = [r["clip_id"] for r in conn.execute(
+            "SELECT clip_id FROM events WHERE video_id = ?", (video_id,)
+        ).fetchall()]
+        n_events = len(clip_ids)
+        n_summary = conn.execute(
+            "SELECT COUNT(*) AS n FROM video_summaries WHERE video_id = ?", (video_id,)
+        ).fetchone()["n"]
+        n_chat = conn.execute(
+            "SELECT COUNT(*) AS n FROM chat_messages WHERE video_id = ?", (video_id,)
+        ).fetchone()["n"]
+        n_video = conn.execute(
+            "SELECT COUNT(*) AS n FROM videos WHERE id = ?", (video_id,)
+        ).fetchone()["n"]
+
+        # Tracks are FK'd to events.clip_id. Delete in dependency order.
+        if clip_ids:
+            placeholders = ",".join("?" for _ in clip_ids)
+            conn.execute(
+                f"DELETE FROM tracks WHERE clip_id IN ({placeholders})",
+                clip_ids,
+            )
+        conn.execute("DELETE FROM events          WHERE video_id = ?", (video_id,))
+        conn.execute("DELETE FROM video_summaries WHERE video_id = ?", (video_id,))
+        conn.execute("DELETE FROM chat_messages   WHERE video_id = ?", (video_id,))
+        conn.execute("DELETE FROM videos          WHERE id       = ?", (video_id,))
+
+    return {
+        "videos":          n_video,
+        "events":          n_events,
+        "video_summaries": n_summary,
+        "chat_messages":   n_chat,
+    }
+
+
 def get_alerts(video_id: Optional[str] = None, top_k: int = 50) -> List[Dict]:
     """Return top alerts, sorted by alert_score desc."""
     if video_id:
