@@ -333,9 +333,14 @@ CI runs all of the above on every push — see `.github/workflows/ci.yml`. Detai
 | `GET` | `/api/videos/{id}/summary` | Get AI synthesis (risk, intent, key moments) |
 | `GET` | `/api/videos/{id}/insights` | Get aggregated stats and timeline |
 | `GET` | `/api/videos/{id}/report` | Download incident report (TXT or PDF) |
+| `GET` | `/api/videos/{id}/events.csv` | Download events as CSV |
+| `GET` | `/api/videos/{id}/alerts.csv` | Download alerts as CSV |
+| `GET` | `/api/clips/{clip_id}/similar` | Find visually-similar clips across all videos (CLIP cosine KNN) |
 | `GET` | `/api/chat/stream` | SSE chat stream (CLIP search + Gemini narration) |
 | `GET` | `/api/chat/history/{id}` | Get chat history for a video |
 | `POST` | `/api/memory/query` | Cross-video Supermemory intelligence query |
+| `GET` | `/api/health/live` | k8s liveness probe |
+| `GET` | `/api/health/ready` | k8s readiness probe (deps reachable) |
 | `GET` | `/api/benchmarks/modal` | Live Modal GPU compute metrics |
 | `GET` | `/api/benchmarks/vectorai` | Live VectorAI search latency metrics |
 
