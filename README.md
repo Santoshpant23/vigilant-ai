@@ -2,12 +2,15 @@
 
 > **AI-powered video surveillance intelligence built at HackIllinois 2026**
 
+[![CI](https://github.com/Santoshpant23/vigilant-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/Santoshpant23/vigilant-ai/actions/workflows/ci.yml)
 [![Modal](https://img.shields.io/badge/GPU-Modal_A100-7C3AED?style=flat-square&logo=lightning&logoColor=white)](https://modal.com)
 [![Gemini](https://img.shields.io/badge/AI-Gemini_2.5_Flash-4285F4?style=flat-square&logo=google&logoColor=white)](https://deepmind.google/gemini)
 [![Actian VectorAI](https://img.shields.io/badge/VectorDB-Actian_VectorAI-F97316?style=flat-square)](https://actian.com)
 [![Supermemory](https://img.shields.io/badge/Memory-Supermemory-8B5CF6?style=flat-square)](https://supermemory.ai)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![React](https://img.shields.io/badge/Frontend-React_19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev)
+
+> **Deeper docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [DEPLOYMENT.md](DEPLOYMENT.md) · [ROADMAP.md](ROADMAP.md)
 
 ---
 
@@ -296,6 +299,25 @@ npm install
 npm run dev
 # Open http://localhost:5173
 ```
+
+### Tests & quality gates
+
+```bash
+# Backend
+cd backend
+source .venv/Scripts/activate          # Windows
+pip install -e ".[dev]"
+pytest -q                              # 76 unit + hypothesis tests
+ruff check .                           # lint (E/F/B/C4 rule sets)
+mypy services api                      # type-check
+
+# Frontend
+cd vigilant-ai
+npm run test                           # vitest (5 tests on api.ts helpers)
+npm run lint
+```
+
+CI runs all of the above on every push — see `.github/workflows/ci.yml`. Detailed env vars, Docker, and k8s deployment in [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ---
 
