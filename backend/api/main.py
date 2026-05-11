@@ -31,13 +31,17 @@ try:
 except ImportError:
     pass
 from pathlib import Path
-from fastapi import FastAPI, Query, HTTPException, UploadFile, File, BackgroundTasks
+from fastapi import FastAPI, Query, HTTPException, UploadFile, File, BackgroundTasks, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, Response
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional, AsyncIterator
+from slowapi.errors import RateLimitExceeded
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.middleware import SlowAPIMiddleware
 
 from services.config import settings
+from api.deps import limiter, require_api_key
 
 
 # ─── App Setup ────────────────────────────────────────────────────────────────
@@ -46,7 +50,14 @@ app = FastAPI(
     title="Sentinel-Stream API",
     description="AI Video Surveillance Backend — Upload, Analyze, Search",
     version="2.0.0",
+    dependencies=[Depends(require_api_key)],
 )
+
+# Rate limiting (per-IP). The dependency skips /api/health* and docs paths
+# internally, so they're always available.
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
@@ -128,7 +139,8 @@ def startup():
 # ─── Health ───────────────────────────────────────────────────────────────────
 
 @app.get("/api/health")
-def health():
+@limiter.exempt
+def health(request: Request):
     return {"status": "ok", "service": "sentinel-stream"}
 
 
