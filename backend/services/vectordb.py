@@ -18,7 +18,15 @@ Collection layout:
 """
 
 from __future__ import annotations
+import zlib
 from typing import List, Dict, Any, Optional
+
+
+def _stable_vec_id(clip_id: str) -> int:
+    # CRC32 is deterministic across processes (unlike Python's randomized hash()),
+    # so re-ingesting the same clip_id upserts rather than duplicating, and
+    # search_similar_to_event can look up vectors stored in a previous run.
+    return zlib.crc32(clip_id.encode("utf-8")) & 0x7FFFFFFF
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 VECTORDB_HOST     = "localhost:50051"
@@ -122,9 +130,8 @@ def ingest_events(events: List[Dict[str, Any]]) -> int:
     payloads: List[Dict]       = []
 
     for e in valid:
-        # clip_id format: "c00_w0003" → hash to stable int
-
-        vec_id = abs(hash(e["clip_id"])) % (2**31)
+        # clip_id format: "c00_w0003" → deterministic stable int
+        vec_id = _stable_vec_id(e["clip_id"])
         ids.append(vec_id)
         vectors.append(e["_flat_embedding"])
 
@@ -141,9 +148,10 @@ def ingest_events(events: List[Dict[str, Any]]) -> int:
         if "time" in payload and isinstance(payload["time"], dict):
             payload["start_ms"] = payload["time"].get("start_ms")
             payload["end_ms"] = payload["time"].get("end_ms")
-        # Ensure video_id is in payload for per-video filtering
+        # Ensure video_id is in payload for per-video filtering.
+        # Must match api/main.py and ingest.py normalization (lowercased).
         if "video_source" in payload:
-            payload["video_id"] = payload["video_source"].replace(".", "_").replace(" ", "_")
+            payload["video_id"] = payload["video_source"].replace(".", "_").replace(" ", "_").lower()
         payloads.append(payload)
 
     with CortexClient(VECTORDB_HOST) as client:
@@ -183,8 +191,8 @@ def search_by_vector(
             if min_alert_score is not None:
                 f = f.must(Field("alert_score").range(gte=float(min_alert_score)))
             if event_type is not None:
-                # event_type stored as first label in events_json string
-                f = f.must(Field("events_json").eq(event_type))
+                # Payload stores the label as 'event_label' (see ingest_events above).
+                f = f.must(Field("event_label").eq(event_type))
             results = client.search_filtered(COLLECTION_NAME, query_vector, f, top_k=top_k)
         else:
             results = client.search(COLLECTION_NAME, query_vector, top_k=top_k)
@@ -215,7 +223,7 @@ def search_similar_to_event(
     """
     from cortex import CortexClient
 
-    vec_id = abs(hash(clip_id)) % (2**31)
+    vec_id = _stable_vec_id(clip_id)
     with CortexClient(VECTORDB_HOST) as client:
         record = client.get(COLLECTION_NAME, vec_id)
         if record is None:

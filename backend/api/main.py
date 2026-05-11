@@ -16,7 +16,8 @@ Run locally:
 """
 
 from __future__ import annotations
-import os, json, time, math, traceback
+import os, json, time, math, traceback, re
+from collections import OrderedDict
 
 # Load .env from backend/ directory before anything else reads os.environ
 try:
@@ -52,7 +53,37 @@ MAX_UPLOAD_MB = 5120
 UPLOAD_DIR = Path(__file__).parent.parent / "uploads"
 RESULTS_DIR = Path(__file__).parent.parent / "results"
 
-_jobs: Dict[str, Dict] = {}
+# Bounded LRU-style job store. Without this cap the dict grows forever in
+# long-running deployments (one entry per upload, never freed).
+_MAX_JOBS = 200
+_jobs: "OrderedDict[str, Dict]" = OrderedDict()
+
+
+def _set_job(video_id: str, payload: Dict) -> None:
+    _jobs[video_id] = payload
+    _jobs.move_to_end(video_id)
+    # Evict oldest terminal jobs first, then oldest of anything if still over.
+    while len(_jobs) > _MAX_JOBS:
+        for k, v in list(_jobs.items()):
+            if v.get("status") in ("done", "error"):
+                _jobs.pop(k, None)
+                break
+        else:
+            _jobs.popitem(last=False)
+            continue
+        if len(_jobs) <= _MAX_JOBS:
+            break
+
+
+_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _safe_filename(name: str) -> str:
+    """Strip any path components and reduce to a safe basename. Prevents
+    path-traversal via crafted filenames like '../../etc/passwd'."""
+    base = os.path.basename(name.replace("\\", "/"))
+    base = _SAFE_NAME_RE.sub("_", base).strip("._") or "upload.bin"
+    return base[:200]
 
 
 # ─── Request Models ───────────────────────────────────────────────────────────
@@ -113,14 +144,14 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
         t_start = time.time()
 
         # Step 1: Upload to Modal Volume
-        _jobs[video_id] = {"status": "uploading", "progress": 10, "error": None}
+        _set_job(video_id, {"status": "uploading", "progress": 10, "error": None})
         video_vol = modal.Volume.from_name("vigilant-videos", create_if_missing=True)
         with video_vol.batch_upload(force=True) as batch:
             batch.put_file(file_path, video_name)
         print(f"[upload] '{video_name}' → Modal Volume")
 
         # Step 2: Call deployed Modal functions
-        _jobs[video_id] = {"status": "processing", "progress": 25, "error": None}
+        _set_job(video_id, {"status": "processing", "progress": 25, "error": None})
 
         get_video_duration = modal.Function.from_name("vigilant-ai", "get_video_duration")
         chunk_and_score = modal.Function.from_name("vigilant-ai", "chunk_and_score")
@@ -148,14 +179,16 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
 
         if not all_subclips:
             _cleanup(file_path)
-            _jobs[video_id] = {"status": "done", "progress": 100, "error": None,
-                               "message": "No active scenes detected"}
+            _set_job(video_id, {"status": "done", "progress": 100, "error": None,
+                                "message": "No active scenes detected"})
             return
 
         t_gpu_start = time.time()
         events = list(extractor.extract_from_window.map(all_subclips, order_outputs=False))
         gpu_time_s = time.time() - t_gpu_start
-        events.sort(key=lambda e: e["start"])
+        # Defensive: a failed worker can produce an event without "start". Don't crash the
+        # whole upload — sort what we can, treat missing as 0.
+        events.sort(key=lambda e: e.get("start", 0) if isinstance(e, dict) else 0)
         print(f"[upload] {len(events)} events (GPU phase: {gpu_time_s:.1f}s)")
 
         _jobs[video_id]["progress"] = 75
@@ -169,7 +202,7 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
                 "video": video_name,
                 "duration_s": total_seconds,
                 "total_alerts": len(alerts),
-                "gpu": "A100-80GB",
+                "gpu": "A100",
                 "chunks": num_chunks,
                 "subclips": len(all_subclips),
                 "cpu_time_s": round(cpu_time_s, 1),
@@ -178,18 +211,18 @@ def _process_video_background(video_id: str, video_name: str, file_path: str):
                 "events": events,
             }, f)
 
-        _jobs[video_id] = {"status": "analyzing", "progress": 85, "error": None}
+        _set_job(video_id, {"status": "analyzing", "progress": 85, "error": None})
 
         from services.ingest import ingest_results
         ingest_results(str(events_path), delete_json=True)
 
         _cleanup(file_path)
-        _jobs[video_id] = {"status": "done", "progress": 100, "error": None}
+        _set_job(video_id, {"status": "done", "progress": 100, "error": None})
         print(f"[upload] Complete '{video_name}' in {total_time_s:.1f}s")
 
     except Exception as e:
         traceback.print_exc()
-        _jobs[video_id] = {"status": "error", "progress": 0, "error": str(e)}
+        _set_job(video_id, {"status": "error", "progress": 0, "error": str(e)})
         _cleanup(file_path)
 
 
@@ -198,7 +231,9 @@ async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = Fil
     if not file.filename:
         raise HTTPException(400, "No file provided")
 
-    video_name = file.filename
+    # Sanitize: client filenames are untrusted. Without this, '../etc/passwd' would
+    # let the upload write outside UPLOAD_DIR.
+    video_name = _safe_filename(file.filename)
     video_id = video_name.replace(".", "_").replace(" ", "_").lower()
     file_path = str(UPLOAD_DIR / video_name)
 
@@ -219,7 +254,7 @@ async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = Fil
             f.write(chunk)
 
     size_mb = total_bytes / (1024 * 1024)
-    _jobs[video_id] = {"status": "queued", "progress": 0, "error": None}
+    _set_job(video_id, {"status": "queued", "progress": 0, "error": None})
     background_tasks.add_task(_process_video_background, video_id, video_name, file_path)
     return {"video_id": video_id, "video_name": video_name, "size_mb": round(size_mb, 1),
             "status": "queued", "message": "Processing started."}

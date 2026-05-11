@@ -17,8 +17,13 @@ Report structure:
 
 from __future__ import annotations
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
+
+
+def _utc_now() -> datetime:
+    """Timezone-aware UTC now (datetime.utcnow() is deprecated in Python 3.12+)."""
+    return datetime.now(timezone.utc)
 
 
 # ─── Report Generator ────────────────────────────────────────────────────────
@@ -134,10 +139,10 @@ Respond ONLY with raw JSON (no markdown, no code fences):
 
     # ── 6. Merge generated data with computed facts ───────────────────────────
     report = {
-        "report_id":    f"RPT-{video_id.upper()[:8]}-{datetime.utcnow().strftime('%Y%m%d%H%M')}",
+        "report_id":    f"RPT-{video_id.upper()[:8]}-{_utc_now().strftime('%Y%m%d%H%M')}",
         "video_id":     video_id,
         "video_name":   video_name,
-        "generated_at": datetime.utcnow().isoformat() + "Z",
+        "generated_at": _utc_now().isoformat().replace("+00:00", "Z"),
         "total_alerts": len(alerts),
         "total_events": len(events),
         **report_data,
@@ -396,7 +401,7 @@ def _empty_report(video_id: str, video_name: str) -> Dict:
         "report_id":       f"RPT-{video_id.upper()[:8]}-EMPTY",
         "video_id":        video_id,
         "video_name":      video_name,
-        "generated_at":    datetime.utcnow().isoformat() + "Z",
+        "generated_at":    _utc_now().isoformat().replace("+00:00", "Z"),
         "title":           "No Incidents Detected",
         "classification":  "normal_activity",
         "severity":        "low",

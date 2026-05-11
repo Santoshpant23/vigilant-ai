@@ -99,7 +99,9 @@ def ingest_results(events_json_path: str, delete_json: bool = False) -> None:
 
     events     = data.get("events", [])
     video_name = data.get("video", "unknown.mp4")
-    video_id   = video_name.replace(".", "_").replace(" ", "_")
+    # Must match api/main.py upload_video normalization (also lowercases), otherwise
+    # uploaded video saves under a different id than the frontend/API queries by.
+    video_id   = video_name.replace(".", "_").replace(" ", "_").lower()
 
     if not events:
         print("No events in results file")
@@ -123,7 +125,7 @@ def ingest_results(events_json_path: str, delete_json: bool = False) -> None:
         total_events      = len(events),
         total_alerts      = len(alerts),
         processing_time_s = data.get("processing_time_s", data.get("total_time_s", 0)),
-        gpu               = data.get("gpu", "A100-80GB"),
+        gpu               = data.get("gpu", "A100"),
         chunks            = data.get("chunks", 0),
         subclips          = data.get("subclips", 0),
         cpu_time_s        = data.get("cpu_time_s", 0.0),

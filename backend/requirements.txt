@@ -8,6 +8,7 @@ modal                          # Modal SDK — run with: pip install modal
 # FastAPI — for the API layer (Phase 3)
 fastapi[all]
 pydantic>=2.0
+google-genai>=1.5.0,<2.0.0     # Gemini SDK used by services/gemini_synthesis.py
 
 # PDF report generation
 fpdf2>=2.7.0

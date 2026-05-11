@@ -11,7 +11,7 @@ Results merged and ranked by relevance.
 """
 
 from __future__ import annotations
-import os, re
+import os, re, threading
 from typing import List, Dict, Any, Optional
 from pathlib import Path
 
@@ -56,27 +56,52 @@ def _expand_query(query: str) -> List[str]:
 
 _clip_model = None
 _clip_processor = None
+_clip_unavailable_reason: Optional[str] = None
+_clip_warned_unavailable = False
+# hybrid_search dispatches encode_text from a thread pool; the startup warm-up also
+# runs in a thread. Without this lock, two threads could both pass the "is None"
+# check and load the model twice (wasted CPU + ~1.5GB RAM duplication).
+_clip_load_lock = threading.Lock()
 
 CLIP_MODEL_ID = "openai/clip-vit-large-patch14"
 CACHE_DIR = Path(__file__).parent.parent / ".clip_cache"
 
 
 def _load_clip():
-    global _clip_model, _clip_processor
+    global _clip_model, _clip_processor, _clip_unavailable_reason
     if _clip_model is not None:
         return
+    if _clip_unavailable_reason:
+        raise RuntimeError(_clip_unavailable_reason)
 
-    import torch
-    from transformers import CLIPModel, CLIPProcessor
+    with _clip_load_lock:
+        # Re-check inside the lock — another thread may have loaded while we waited.
+        if _clip_model is not None:
+            return
+        if _clip_unavailable_reason:
+            raise RuntimeError(_clip_unavailable_reason)
 
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
-    print("Loading CLIP text encoder (CPU)...")
+        try:
+            import torch  # noqa: F401  (used by encode_text)
+            from transformers import CLIPModel, CLIPProcessor
+        except ModuleNotFoundError as e:
+            _clip_unavailable_reason = (
+                f"missing optional dependency '{e.name}' "
+                "(install torch + transformers to enable semantic CLIP search)"
+            )
+            raise RuntimeError(_clip_unavailable_reason) from e
 
-    _clip_model = CLIPModel.from_pretrained(CLIP_MODEL_ID, cache_dir=str(CACHE_DIR))
-    _clip_model.eval()
-    _clip_processor = CLIPProcessor.from_pretrained(CLIP_MODEL_ID, cache_dir=str(CACHE_DIR))
-    print("CLIP text encoder loaded")
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+        print("Loading CLIP text encoder (CPU)...")
+
+        model = CLIPModel.from_pretrained(CLIP_MODEL_ID, cache_dir=str(CACHE_DIR))
+        model.eval()
+        processor = CLIPProcessor.from_pretrained(CLIP_MODEL_ID, cache_dir=str(CACHE_DIR))
+        # Assign last so other threads only see fully-loaded state.
+        _clip_processor = processor
+        _clip_model = model
+        print("CLIP text encoder loaded")
 
 
 def encode_text(query: str) -> List[float]:
@@ -106,14 +131,32 @@ def encode_text(query: str) -> List[float]:
 
 def _search_vectorai(query: str, video_id: Optional[str], top_k: int) -> List[Dict]:
     """CLIP vector KNN search via VectorAI."""
+    global _clip_warned_unavailable
     try:
         query_vector = encode_text(query)
         from services.vectordb import search_by_vector
         results = search_by_vector(query_vector=query_vector, top_k=top_k * 2)
         if video_id:
-            results = [r for r in results if r.get("payload", {}).get("video_source", "").replace(".", "_").replace(" ", "_") == video_id
-                       or r.get("video_id") == video_id]
+            def _matches(r):
+                payload = r.get("payload") or {}
+                src = payload.get("video_source") or ""
+                # Defensive: payload field may be missing/None on malformed rows.
+                if not isinstance(src, str):
+                    src = ""
+                normalized = src.replace(".", "_").replace(" ", "_").lower()
+                return (
+                    normalized == video_id
+                    or payload.get("video_id") == video_id
+                    or r.get("video_id") == video_id
+                )
+            results = [r for r in results if _matches(r)]
         return results[:top_k]
+    except RuntimeError as e:
+        # Keep chat usable via caption search when local CLIP deps are absent.
+        if not _clip_warned_unavailable:
+            print(f"VectorAI semantic search disabled: {e}")
+            _clip_warned_unavailable = True
+        return []
     except Exception as e:
         print(f"VectorAI search error: {e}")
         return []

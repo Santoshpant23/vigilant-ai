@@ -240,21 +240,20 @@ def _local_fallback(query: str, video_id: Optional[str] = None) -> Dict[str, Any
     """
     try:
         from services.db import get_conn
-        conn = get_conn()
-
-        if video_id:
-            rows = conn.execute(
-                "SELECT vs.video_id, v.name, vs.summary, vs.risk_level, vs.intent, vs.tags, vs.key_moments "
-                "FROM video_summaries vs JOIN videos v ON vs.video_id = v.id "
-                "WHERE vs.video_id = ?",
-                (video_id,),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT vs.video_id, v.name, vs.summary, vs.risk_level, vs.intent, vs.tags, vs.key_moments "
-                "FROM video_summaries vs JOIN videos v ON vs.video_id = v.id "
-                "ORDER BY vs.created_at DESC LIMIT 10"
-            ).fetchall()
+        with get_conn() as conn:
+            if video_id:
+                rows = conn.execute(
+                    "SELECT vs.video_id, v.name, vs.summary, vs.risk_level, vs.intent, vs.tags, vs.key_moments "
+                    "FROM video_summaries vs JOIN videos v ON vs.video_id = v.id "
+                    "WHERE vs.video_id = ?",
+                    (video_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT vs.video_id, v.name, vs.summary, vs.risk_level, vs.intent, vs.tags, vs.key_moments "
+                    "FROM video_summaries vs JOIN videos v ON vs.video_id = v.id "
+                    "ORDER BY vs.created_at DESC LIMIT 10"
+                ).fetchall()
 
         if not rows:
             scope = f"video {video_id}" if video_id else "any processed video"
@@ -269,12 +268,13 @@ def _local_fallback(query: str, video_id: Optional[str] = None) -> Dict[str, Any
         # Build local memory objects from summaries
         memories = []
         for r in rows:
+            risk = (r["risk_level"] or "medium").upper()
             content = (
                 f"Video: {r['name']}\n"
-                f"Risk Level: {r['risk_level'].upper()}\n"
+                f"Risk Level: {risk}\n"
                 f"Classifications: {r['intent']}\n"
                 f"Tags: {r['tags']}\n\n"
-                f"Summary: {r['summary']}"
+                f"Summary: {r['summary'] or ''}"
             )
             memories.append({
                 "content":  content,
@@ -339,12 +339,12 @@ def reindex_all_videos() -> Dict[str, Any]:
 
     try:
         from services.db import get_conn
-        conn = get_conn()
-        rows = conn.execute(
-            "SELECT vs.video_id, v.name, vs.summary, vs.risk_level, "
-            "vs.intent, vs.tags, vs.key_moments, v.duration_s "
-            "FROM video_summaries vs JOIN videos v ON vs.video_id = v.id"
-        ).fetchall()
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT vs.video_id, v.name, vs.summary, vs.risk_level, "
+                "vs.intent, vs.tags, vs.key_moments, v.duration_s "
+                "FROM video_summaries vs JOIN videos v ON vs.video_id = v.id"
+            ).fetchall()
     except Exception as e:
         return {"ok": False, "error": str(e), "stored": 0, "failed": 0}
 
@@ -423,8 +423,8 @@ def debug_supermemory() -> Dict[str, Any]:
     # Check SQLite summary count
     try:
         from services.db import get_conn
-        conn = get_conn()
-        count = conn.execute("SELECT COUNT(*) as n FROM video_summaries").fetchone()["n"]
+        with get_conn() as conn:
+            count = conn.execute("SELECT COUNT(*) as n FROM video_summaries").fetchone()["n"]
         info["sqlite_summary_count"] = count
     except Exception as e:
         info["sqlite_error"] = str(e)

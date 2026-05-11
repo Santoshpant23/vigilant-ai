@@ -18,10 +18,16 @@ import sqlite3
 import json
 import os
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 
-DB_PATH = Path("vigilant.db")   # sits in the backend/ root
+
+def _utc_now_iso() -> str:
+    """UTC timestamp with the 'Z' suffix our existing rows use.
+    datetime.utcnow() is deprecated in Python 3.12+."""
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+DB_PATH = Path(__file__).resolve().parent.parent / "vigilant.db"   # backend/vigilant.db, regardless of cwd
 
 
 # ─── Schema ───────────────────────────────────────────────────────────────────
@@ -187,7 +193,7 @@ def insert_video(
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             video_id, name, duration_s, total_events, total_alerts,
-            processing_time_s, gpu, datetime.utcnow().isoformat() + "Z",
+            processing_time_s, gpu, _utc_now_iso(),
             chunks, subclips, cpu_time_s, gpu_time_s,
         ))
 
@@ -449,7 +455,6 @@ def get_stats() -> Dict[str, Any]:
 
 def save_video_summary(video_id: str, synthesis: Dict) -> None:
     """Save Gemini synthesis result."""
-    from datetime import datetime
     with get_conn() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO video_summaries "
@@ -462,7 +467,7 @@ def save_video_summary(video_id: str, synthesis: Dict) -> None:
                 json.dumps(synthesis.get("key_moments", [])),
                 synthesis.get("risk_level", "medium"),
                 json.dumps(synthesis.get("tags", [])),
-                datetime.utcnow().isoformat() + "Z",
+                _utc_now_iso(),
             ),
         )
 
@@ -488,14 +493,13 @@ def get_video_summary(video_id: str) -> Optional[Dict]:
 
 # ─── Chat Messages ────────────────────────────────────────────────────────────
 
-def save_chat_message(video_id: str, role: str, content: str, results_json: str = None) -> int:
+def save_chat_message(video_id: str, role: str, content: str, results_json: Optional[str] = None) -> int:
     """Save a chat message (user or assistant). Returns message ID."""
-    from datetime import datetime
     with get_conn() as conn:
         cursor = conn.execute(
             "INSERT INTO chat_messages (video_id, role, content, results_json, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (video_id, role, content, results_json, datetime.utcnow().isoformat() + "Z"),
+            (video_id, role, content, results_json, _utc_now_iso()),
         )
         return cursor.lastrowid
 
