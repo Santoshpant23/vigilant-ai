@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ev, type EventData } from '../api';
+import { ev, api, type EventData } from '../api';
 
 function makeEvent(overrides: Partial<EventData> = {}): EventData {
   return {
@@ -37,11 +37,11 @@ describe('ev() helper', () => {
   it('defaults to 0 when nested numeric fields are missing', () => {
     // Force the optional-chaining defaults to fire
     const e = makeEvent();
-    // @ts-expect-error — intentionally nuke nested object
+    // @ts-expect-error testing the optional-chaining defaults
     e.detections = undefined;
-    // @ts-expect-error
+    // @ts-expect-error testing the optional-chaining defaults
     e.event = undefined;
-    // @ts-expect-error
+    // @ts-expect-error testing the optional-chaining defaults
     e.alert = undefined;
     const flat = ev(e);
     expect(flat.people).toBe(0);
@@ -54,14 +54,14 @@ describe('ev() helper', () => {
 
   it('falls back to non-array tags as []', () => {
     const e = makeEvent();
-    // @ts-expect-error — exercising the Array.isArray guard
+    // @ts-expect-error exercising the Array.isArray guard with a non-array
     e.tags = 'not-an-array';
     expect(ev(e).tags).toEqual([]);
   });
 
   it('computes duration from end-start when explicit field is missing', () => {
     const e = makeEvent({ start: 5, end: 17 });
-    // @ts-expect-error
+    // @ts-expect-error testing fallback when duration is missing
     delete e.duration;
     expect(ev(e).duration).toBe(12);
   });
@@ -73,5 +73,22 @@ describe('ev() helper', () => {
     const flat = ev(e);
     expect(flat.similarity).toBe(0.84);
     expect(flat.searchMethod).toBe('semantic');
+  });
+});
+
+describe('csv download URLs', () => {
+  it('builds events CSV URL', () => {
+    expect(api.csvEventsUrl('demo_mp4')).toMatch(/\/videos\/demo_mp4\/events\.csv$/);
+  });
+
+  it('builds alerts CSV URL', () => {
+    expect(api.csvAlertsUrl('demo_mp4')).toMatch(/\/videos\/demo_mp4\/alerts\.csv$/);
+  });
+
+  it('url-encodes weird video ids', () => {
+    // A real video_id should never have a slash, but encode defensively anyway.
+    const url = api.csvEventsUrl('weird/id with space');
+    expect(url).not.toContain('weird/id');
+    expect(url).toContain('weird%2Fid');
   });
 });

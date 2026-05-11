@@ -146,6 +146,24 @@ export default function VideoPage() {
                         {pdfLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
                         PDF
                     </button>
+                    <a
+                        href={api.csvEventsUrl(videoId)}
+                        download={`events_${videoId}.csv`}
+                        title="Download events as CSV"
+                        className="cursor-pointer shrink-0 flex items-center gap-1 px-2.5 py-1.5 text-[10px] font-medium text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-all"
+                    >
+                        <Download className="w-3 h-3" />
+                        Events CSV
+                    </a>
+                    <a
+                        href={api.csvAlertsUrl(videoId)}
+                        download={`alerts_${videoId}.csv`}
+                        title="Download alerts as CSV"
+                        className="cursor-pointer shrink-0 flex items-center gap-1 px-2.5 py-1.5 text-[10px] font-medium text-amber-700 hover:text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-all"
+                    >
+                        <Download className="w-3 h-3" />
+                        Alerts CSV
+                    </a>
                 </div>
             </header>
 
@@ -233,9 +251,25 @@ export default function VideoPage() {
             {/* Tab content */}
             <div className="flex-1 overflow-hidden relative z-10">
                 {loading ? (
-                    <div className="flex flex-col items-center justify-center py-24 gap-3">
-                        <Loader2 className="w-7 h-7 animate-spin text-indigo-500" />
-                        <p className="text-xs text-gray-400">Loading analysis...</p>
+                    // Skeleton cards mimic the actual EventCard layout so the
+                    // transition into real content doesn't visually jolt.
+                    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 space-y-2">
+                        {[0, 1, 2, 3, 4].map(i => (
+                            <div key={i} className="animate-pulse bg-white border border-gray-200 rounded-xl p-4">
+                                <div className="flex items-center justify-between mb-2">
+                                    <div className="flex items-center gap-2">
+                                        <div className="h-4 w-6 bg-gray-200 rounded-md" />
+                                        <div className="h-3 w-40 bg-gray-200 rounded" />
+                                    </div>
+                                    <div className="h-3 w-10 bg-gray-100 rounded" />
+                                </div>
+                                <div className="flex gap-3 mt-2">
+                                    <div className="h-2.5 w-12 bg-gray-100 rounded" />
+                                    <div className="h-2.5 w-8 bg-gray-100 rounded" />
+                                    <div className="h-2.5 w-10 bg-gray-100 rounded" />
+                                </div>
+                            </div>
+                        ))}
                     </div>
                 ) : tab === 'chat' ? (
                     <ChatPanel videoId={videoId} />
@@ -274,6 +308,7 @@ function CardList({ items, emptyIcon: Icon, emptyText }: {
     emptyText: string
 }) {
     const [expanded, setExpanded] = useState<string | null>(null)
+    const [similarFor, setSimilarFor] = useState<string | null>(null)
 
     if (items.length === 0) return (
         <div className="text-center py-24 text-gray-400">
@@ -292,9 +327,20 @@ function CardList({ items, emptyIcon: Icon, emptyText }: {
                 const isStageC = e.alertStage === 'C'
 
                 return (
-                    <button
+                    // Using a div (not a button) so we can nest a "Find similar"
+                    // button inside without invalid HTML. Keyboard accessibility
+                    // is preserved via role + tabIndex + onKeyDown.
+                    <div
                         key={e.clipId}
+                        role="button"
+                        tabIndex={0}
                         onClick={() => setExpanded(isOpen ? null : e.clipId)}
+                        onKeyDown={(ev) => {
+                            if (ev.key === 'Enter' || ev.key === ' ') {
+                                ev.preventDefault()
+                                setExpanded(isOpen ? null : e.clipId)
+                            }
+                        }}
                         className={`cursor-pointer w-full text-left bg-white border rounded-xl p-4 transition-all animate-fade-up hover:shadow-md ${
                             isStageC
                                 ? 'border-red-200 hover:border-red-300'
@@ -329,14 +375,139 @@ function CardList({ items, emptyIcon: Icon, emptyText }: {
                                 <span className="flex items-center gap-1"><Zap className="w-3 h-3" /> {e.peakMotion.toFixed(2)}</span>
                             )}
                         </div>
-                        {isOpen && e.caption && (
-                            <p className="mt-3 text-xs text-gray-600 leading-relaxed border-t border-gray-100 pt-3 animate-fade-up">
-                                {e.caption}
-                            </p>
+                        {isOpen && (
+                            <>
+                                {e.caption && (
+                                    <p className="mt-3 text-xs text-gray-600 leading-relaxed border-t border-gray-100 pt-3 animate-fade-up">
+                                        {e.caption}
+                                    </p>
+                                )}
+                                <button
+                                    onClick={(ev) => { ev.stopPropagation(); setSimilarFor(e.clipId) }}
+                                    className="cursor-pointer mt-3 inline-flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-medium text-violet-700 hover:text-violet-900 bg-violet-50 hover:bg-violet-100 border border-violet-200 rounded-md transition-all"
+                                >
+                                    <Globe className="w-3 h-3" />
+                                    Find similar across all videos
+                                </button>
+                            </>
                         )}
-                    </button>
+                    </div>
                 )
             })}
+            {similarFor && (
+                // key={similarFor} forces a remount on clip change so internal
+                // state (loading skeleton, etc.) resets cleanly without needing
+                // a synchronous setState at the top of useEffect.
+                <SimilarClipsModal key={similarFor} clipId={similarFor} onClose={() => setSimilarFor(null)} />
+            )}
+        </div>
+    )
+}
+
+
+// ─── SimilarClipsModal ──────────────────────────────────────────────────────
+
+type SimilarState = {
+    loading: boolean
+    matches: Awaited<ReturnType<typeof api.similarClips>>['matches']
+    error: string | null
+}
+
+function SimilarClipsModal({ clipId, onClose }: { clipId: string; onClose: () => void }) {
+    // Consolidated state — one setState per fetch avoids cascading renders
+    // (react-hooks/set-state-in-effect lint rule).
+    const [state, setState] = useState<SimilarState>({ loading: true, matches: [], error: null })
+    const navigate = useNavigate()
+
+    useEffect(() => {
+        let cancelled = false
+        api.similarClips(clipId, 10, true)
+            .then((r) => {
+                if (cancelled) return
+                setState({ loading: false, matches: r.matches || [], error: r.error || null })
+            })
+            .catch((e) => {
+                if (!cancelled) setState({ loading: false, matches: [], error: String(e) })
+            })
+        return () => { cancelled = true }
+    }, [clipId])
+
+    const { loading, matches, error } = state
+
+    // Close on Escape
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+    }, [onClose])
+
+    return (
+        <div
+            className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-start justify-center p-4 sm:p-8 animate-fade-up"
+            onClick={onClose}
+        >
+            <div
+                className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-gray-200 max-h-[80vh] overflow-hidden flex flex-col"
+                onClick={(e) => e.stopPropagation()}
+            >
+                <header className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
+                    <div className="flex items-center gap-2">
+                        <Globe className="w-4 h-4 text-violet-600" />
+                        <h3 className="text-sm font-semibold text-gray-800">Similar clips across all videos</h3>
+                    </div>
+                    <button
+                        onClick={onClose}
+                        className="cursor-pointer text-gray-400 hover:text-gray-700 text-xl leading-none px-2"
+                        aria-label="Close"
+                    >×</button>
+                </header>
+                <div className="flex-1 overflow-y-auto p-5 space-y-2">
+                    {loading && (
+                        <>
+                            {[0, 1, 2].map(i => (
+                                <div key={i} className="animate-pulse bg-gray-100 rounded-lg h-14" />
+                            ))}
+                        </>
+                    )}
+                    {!loading && matches.length === 0 && (
+                        <p className="text-center text-xs text-gray-400 py-8">
+                            {error ? `Search unavailable: ${error}` : 'No similar clips found in the current vector index.'}
+                        </p>
+                    )}
+                    {!loading && matches.map((m) => (
+                        <button
+                            key={m.clip_id}
+                            onClick={() => {
+                                if (m.video_id) navigate(`/video/${encodeURIComponent(m.video_id)}`)
+                                onClose()
+                            }}
+                            className="cursor-pointer w-full text-left bg-white hover:bg-violet-50 border border-gray-200 hover:border-violet-300 rounded-lg p-3 transition-all"
+                        >
+                            <div className="flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-2 min-w-0">
+                                    {m.alert_stage && m.alert_stage !== 'none' && (
+                                        <span className={`text-[9px] px-1.5 py-0.5 rounded-md border font-bold shrink-0 ${stageColor(m.alert_stage)}`}>
+                                            {m.alert_stage}
+                                        </span>
+                                    )}
+                                    <span className="text-xs font-medium text-gray-700 truncate">
+                                        {m.video_source || m.video_id || '(unknown video)'}
+                                    </span>
+                                </div>
+                                <span className="text-[10px] font-mono text-violet-600 shrink-0">
+                                    {(m.similarity * 100).toFixed(0)}%
+                                </span>
+                            </div>
+                            <div className="mt-1 text-[11px] text-gray-500 truncate">
+                                {m.caption || '—'}
+                                {typeof m.start === 'number' && (
+                                    <span className="ml-2 text-gray-400">at {fmt(m.start)}</span>
+                                )}
+                            </div>
+                        </button>
+                    ))}
+                </div>
+            </div>
         </div>
     )
 }

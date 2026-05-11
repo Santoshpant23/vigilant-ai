@@ -1,4 +1,7 @@
-const API_BASE = '/api';
+// ─── API Base Configuration ───────────────────────────────────────────────────
+// During local dev, this falls back to '/api' (proxied by vite.config.ts)
+// In production on Vercel/Netlify, set VITE_API_BASE_URL to your backend URL
+const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -297,4 +300,32 @@ export const api = {
     total_alerts: number; total_tracks: number;
     latest_video: VideoInfo | null;
   }>('/stats'),
+
+  // Cross-video similar clips: returns CLIP-cosine nearest neighbours of the
+  // given clip. cross_video=true (default) searches across all uploaded
+  // videos. Soft-fails to count:0 on backend if VectorAI is down.
+  similarClips: (clipId: string, topK = 10, crossVideo = true) =>
+    apiFetch<{
+      clip_id: string;
+      cross_video?: boolean;
+      count: number;
+      matches: Array<{
+        clip_id: string;
+        video_id?: string;
+        video_source?: string;
+        start?: number;
+        end?: number;
+        caption?: string;
+        alert_stage?: string;
+        alert_score?: number;
+        similarity: number;
+      }>;
+      error?: string;
+    }>(`/clips/${encodeURIComponent(clipId)}/similar?top_k=${topK}&cross_video=${crossVideo}`),
+
+  // CSV download URLs — return a fully-qualified URL so we can drop them
+  // straight into <a download href={...}>. We don't fetch() then save —
+  // letting the browser do it skips memory pressure on huge exports.
+  csvEventsUrl: (videoId: string) => `${API_BASE}/videos/${encodeURIComponent(videoId)}/events.csv`,
+  csvAlertsUrl: (videoId: string) => `${API_BASE}/videos/${encodeURIComponent(videoId)}/alerts.csv`,
 };

@@ -88,11 +88,18 @@ export default function HomePage() {
                     </div>
 
                     {loading ? (
-                        <div className="flex items-center justify-center py-24">
-                            <div className="flex flex-col items-center gap-3">
-                                <Loader2 className="w-7 h-7 animate-spin text-amber-500" />
-                                <p className="text-xs text-gray-400">Loading...</p>
-                            </div>
+                        // Skeleton mirrors the video card grid so layout doesn't shift.
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                            {[0, 1, 2, 3, 4, 5].map(i => (
+                                <div key={i} className="animate-pulse bg-white border border-gray-200 rounded-2xl p-5">
+                                    <div className="h-3 w-3/4 bg-gray-200 rounded mb-3" />
+                                    <div className="h-2 w-1/2 bg-gray-100 rounded mb-4" />
+                                    <div className="flex gap-2">
+                                        <div className="h-5 w-12 bg-gray-100 rounded-full" />
+                                        <div className="h-5 w-14 bg-gray-100 rounded-full" />
+                                    </div>
+                                </div>
+                            ))}
                         </div>
                     ) : videos.length === 0 ? (
                         <div className="text-center py-24 border-2 border-dashed border-gray-200 rounded-2xl bg-white">

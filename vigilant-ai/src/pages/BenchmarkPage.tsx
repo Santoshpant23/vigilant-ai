@@ -340,15 +340,17 @@ export default function BenchmarkPage() {
     const [vectorData, setVectorData] = useState<VectorAIBenchmark | null>(null)
     const [vectorRefreshing, setVectorRefreshing] = useState(false)
 
-    useEffect(() => {
-        api.modalBenchmarks().then(setModalData).catch(console.error)
-        runVectorTest()
-    }, [])
-
     const runVectorTest = () => {
         setVectorRefreshing(true)
         api.vectoraiBenchmarks().then(setVectorData).catch(console.error).finally(() => setVectorRefreshing(false))
     }
+
+    useEffect(() => {
+        api.modalBenchmarks().then(setModalData).catch(console.error)
+        // Defer so the synchronous setVectorRefreshing(true) inside
+        // runVectorTest doesn't trip react-hooks/set-state-in-effect.
+        queueMicrotask(runVectorTest)
+    }, [])
 
     return (
         <div className="min-h-screen bg-gray-50 text-gray-900">
