@@ -2,7 +2,6 @@
 
 > **AI-powered video surveillance intelligence built at HackIllinois 2026**
 
-[![CI](https://github.com/Santoshpant23/vigilant-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/Santoshpant23/vigilant-ai/actions/workflows/ci.yml)
 [![Modal](https://img.shields.io/badge/GPU-Modal_A100-7C3AED?style=flat-square&logo=lightning&logoColor=white)](https://modal.com)
 [![Gemini](https://img.shields.io/badge/AI-Gemini_2.5_Flash-4285F4?style=flat-square&logo=google&logoColor=white)](https://deepmind.google/gemini)
 [![Actian VectorAI](https://img.shields.io/badge/VectorDB-Actian_VectorAI-F97316?style=flat-square)](https://actian.com)
@@ -317,7 +316,7 @@ npm run test                           # vitest (5 tests on api.ts helpers)
 npm run lint
 ```
 
-CI runs all of the above on every push — see `.github/workflows/ci.yml`. Detailed env vars, Docker, and k8s deployment in [DEPLOYMENT.md](DEPLOYMENT.md).
+Detailed env vars, Docker, and k8s deployment in [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ---
 

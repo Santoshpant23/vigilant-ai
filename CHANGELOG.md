@@ -12,7 +12,6 @@ Two production-hardening passes on top of the HackIllinois 2026 release.
 #### Tests, CI, and deployment
 - pytest suite (~90 tests) with hypothesis property tests; pytest-cov reports
 - vitest frontend tests for `api.ts` helpers
-- GitHub Actions CI: ruff, mypy, pytest, npm lint/build/test, docker build (no push)
 - Backend Dockerfile (multi-stage, non-root user, `tini`, HEALTHCHECK on `/api/health/live`)
 - `.dockerignore` keeps the build context small
 - `pyproject.toml` consolidating pytest, ruff, mypy config

@@ -145,7 +145,7 @@ mypy services api                                    # type-check
 cd vigilant-ai && npm run test && npm run build && npm run lint
 ```
 
-GitHub Actions runs all of the above on every push (see `.github/workflows/ci.yml`).
+Run the above locally before each push. CI hookup (GitHub Actions) is deferred — easy to add later through the GitHub web UI when needed.
 
 ## Modal deployment
 
